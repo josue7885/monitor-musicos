@@ -2,12 +2,14 @@
   "use strict";
 
   const $ = id => document.getElementById(id);
-  const channelSpecs = [
-    { id: "voice", name: "Voz" },
-    { id: "guitar", name: "Guitarra" },
-    { id: "bass", name: "Bajo" },
-    { id: "drums", name: "Batería" }
-  ];
+  const defaultChannelNames = ["Voz", "Guitarra", "Bajo", "Batería"];
+  const maxChannels = 20;
+  const channelIds = ["voice", "guitar", "bass", "drums"];
+  const makeChannelSpecs = (count, names) => Array.from({ length: count }, (_, index) => ({
+    id: channelIds[index] || "channel-" + (index + 1),
+    name: names && names[index] ? String(names[index]).slice(0, 40) : defaultChannelNames[index] || "Canal " + (index + 1)
+  }));
+  let channelSpecs = makeChannelSpecs(4);
   const storageKey = "livevoz-monitor-scenes";
   const roomPrefix = "livevoz-monitor-";
   let activeRole = null;
@@ -20,6 +22,7 @@
   let channelNodes = {};
   let hostChannelNodes = {};
   let channelSources = [];
+  let incomingMixTracks = [];
   let hostOutputMaster = null;
   let hostOutputLimiter = null;
   let hostOutputClipper = null;
@@ -29,6 +32,7 @@
   let receiverPeer = null;
   let hostInputStream = null;
   let hostInputContext = null;
+  let hostSplitter = null;
   let hostSendStream = null;
   let hostDestinations = [];
   let talkbackStream = null;
@@ -62,19 +66,120 @@
 
   function buildChannelControls() {
     const container = $("channels");
+    container.replaceChildren();
+    const instrumentSelect = $("myInstrument");
+    const previousInstrument = instrumentSelect.value;
+    instrumentSelect.replaceChildren();
     channelSpecs.forEach(channel => {
       const article = document.createElement("article");
       article.className = "channel";
-      article.innerHTML =
-        "<h3>" + channel.name + "</h3>" +
-        '<label for="' + channel.id + 'Volume">Volumen <span class="range-value" id="' + channel.id + 'Value">55%</span></label>' +
-        '<input id="' + channel.id + 'Volume" type="range" min="0" max="100" value="55">' +
-        '<label for="' + channel.id + 'Pan">Paneo L / R <span class="range-value" id="' + channel.id + 'PanValue">Centro</span></label>' +
-        '<input id="' + channel.id + 'Pan" type="range" min="-100" max="100" value="0">';
+      const heading = document.createElement("h3");
+      heading.textContent = channel.name;
+      const volumeLabel = document.createElement("label");
+      volumeLabel.htmlFor = channel.id + "Volume";
+      volumeLabel.append("Volumen ");
+      const volumeValue = document.createElement("span");
+      volumeValue.className = "range-value";
+      volumeValue.id = channel.id + "Value";
+      volumeValue.textContent = "55%";
+      volumeLabel.appendChild(volumeValue);
+      const volumeInput = document.createElement("input");
+      volumeInput.id = channel.id + "Volume";
+      volumeInput.type = "range";
+      volumeInput.min = "0";
+      volumeInput.max = "100";
+      volumeInput.value = "55";
+      const panLabel = document.createElement("label");
+      panLabel.htmlFor = channel.id + "Pan";
+      panLabel.append("Paneo L / R ");
+      const panValue = document.createElement("span");
+      panValue.className = "range-value";
+      panValue.id = channel.id + "PanValue";
+      panValue.textContent = "Centro";
+      panLabel.appendChild(panValue);
+      const panInput = document.createElement("input");
+      panInput.id = channel.id + "Pan";
+      panInput.type = "range";
+      panInput.min = "-100";
+      panInput.max = "100";
+      panInput.value = "0";
+      article.append(heading, volumeLabel, volumeInput, panLabel, panInput);
       container.appendChild(article);
       $(channel.id + "Volume").addEventListener("input", applyMix);
       $(channel.id + "Pan").addEventListener("input", applyMix);
+      const option = document.createElement("option");
+      option.value = channel.id;
+      option.textContent = channel.name;
+      instrumentSelect.appendChild(option);
     });
+    instrumentSelect.value = channelSpecs.some(channel => channel.id === previousInstrument)
+      ? previousInstrument
+      : channelSpecs[0].id;
+  }
+
+  function configureChannelCount(count, names) {
+    if (!Number.isInteger(count) || count < 1 || count > maxChannels) {
+      throw new Error("La cantidad de canales debe estar entre 1 y 20.");
+    }
+    const savedControls = new Map(channelSpecs.map(channel => {
+      const volume = $(channel.id + "Volume");
+      const pan = $(channel.id + "Pan");
+      return [channel.id, volume && pan ? { volume: volume.value, pan: pan.value } : null];
+    }));
+    channelSources.forEach(source => source.disconnect());
+    channelSources = [];
+    Object.values(channelNodes).forEach(node => {
+      node.gain.disconnect();
+      node.pan.disconnect();
+    });
+    Object.values(hostChannelNodes).forEach(node => {
+      node.gain.disconnect();
+      node.pan.disconnect();
+    });
+    channelSpecs = makeChannelSpecs(count, names);
+    buildChannelControls();
+    channelSpecs.forEach(channel => {
+      const saved = savedControls.get(channel.id);
+      if (saved) {
+        $(channel.id + "Volume").value = saved.volume;
+        $(channel.id + "Pan").value = saved.pan;
+      }
+    });
+    channelNodes = {};
+    if (context && master) buildReceiverChannelNodes();
+    if (hostOutputMaster && hostSplitter) buildHostChannelNodes();
+    applyMix();
+    if (incomingMixTracks.length >= count) routeIncomingMix(incomingMixTracks);
+  }
+
+  function buildReceiverChannelNodes() {
+    channelSpecs.forEach(channel => {
+      const gain = context.createGain();
+      const pan = context.createStereoPanner();
+      gain.connect(pan).connect(master);
+      channelNodes[channel.id] = { gain: gain, pan: pan };
+    });
+  }
+
+  function buildHostChannelNodes() {
+    hostChannelNodes = {};
+    channelSpecs.forEach((channel, index) => {
+      const gain = hostInputContext.createGain();
+      const pan = hostInputContext.createStereoPanner();
+      hostSplitter.connect(gain, index, 0);
+      gain.connect(pan).connect(hostOutputMaster);
+      hostChannelNodes[channel.id] = { gain: gain, pan: pan };
+    });
+  }
+
+  function routeIncomingMix(tracks) {
+    channelSources.forEach(source => source.disconnect());
+    channelSources = tracks.slice(0, channelSpecs.length).map((track, index) => {
+      const source = context.createMediaStreamSource(new MediaStream([track]));
+      source.connect(channelNodes[channelSpecs[index].id].gain);
+      return source;
+    });
+    incomingMixTracks = tracks.slice(0, channelSpecs.length);
   }
 
   function createAudioGraph() {
@@ -93,12 +198,7 @@
     limiter.attack.value = 0.003;
     limiter.release.value = 0.12;
     master.connect(limiter).connect(clipper).connect(analyser).connect(context.destination);
-    channelSpecs.forEach(channel => {
-      const gain = context.createGain();
-      const pan = context.createStereoPanner();
-      gain.connect(pan).connect(master);
-      channelNodes[channel.id] = { gain: gain, pan: pan };
-    });
+    buildReceiverChannelNodes();
     talkbackGain = context.createGain();
     talkbackGain.gain.value = 0.65;
     talkbackGain.connect(master);
@@ -135,6 +235,7 @@
   }
 
   function createHostOutputGraph(splitter) {
+    hostSplitter = splitter;
     hostOutputMaster = hostInputContext.createGain();
     hostOutputLimiter = hostInputContext.createDynamicsCompressor();
     hostOutputClipper = hostInputContext.createWaveShaper();
@@ -145,14 +246,7 @@
     hostOutputLimiter.attack.value = 0.003;
     hostOutputLimiter.release.value = 0.12;
     hostOutputMaster.connect(hostOutputLimiter).connect(hostOutputClipper).connect(hostAnalyser).connect(hostInputContext.destination);
-    hostChannelNodes = {};
-    channelSpecs.forEach((channel, index) => {
-      const gain = hostInputContext.createGain();
-      const pan = hostInputContext.createStereoPanner();
-      splitter.connect(gain, index, 0);
-      gain.connect(pan).connect(hostOutputMaster);
-      hostChannelNodes[channel.id] = { gain: gain, pan: pan };
-    });
+    buildHostChannelNodes();
     applyMix();
   }
 
@@ -305,7 +399,13 @@
   }
 
   function sendMixTo(peerId) {
-    const call = hostPeer.call(peerId, hostSendStream, { metadata: { type: "mix", channels: 4 } });
+    const call = hostPeer.call(peerId, hostSendStream, {
+      metadata: {
+        type: "mix",
+        channels: channelSpecs.length,
+        channelNames: channelSpecs.map(channel => channel.name)
+      }
+    });
     if (!call) {
       setStatus("hostStatus", "No se pudo abrir el audio hacia un músico.", "bad");
       return;
@@ -324,9 +424,14 @@
     if (!window.Peer) throw new Error("No se pudo cargar el servicio de conexión. Revisa Internet y recarga.");
     $("startHost").disabled = true;
     try {
+      const requestedChannels = Number($("channelCount").value);
+      if (!Number.isInteger(requestedChannels) || requestedChannels < 1 || requestedChannels > maxChannels) {
+        throw new Error("Selecciona entre 1 y 20 canales.");
+      }
+      configureChannelCount(requestedChannels);
       const deviceId = $("interfaceDevice").value;
       const audio = {
-        channelCount: { ideal: 4 },
+        channelCount: { ideal: requestedChannels },
         sampleRate: { ideal: 48000 },
         echoCancellation: false,
         noiseSuppression: false,
@@ -337,10 +442,11 @@
       const inputTrack = hostInputStream.getAudioTracks()[0];
       const settings = inputTrack.getSettings();
       const actualChannels = Number(settings.channelCount || 1);
-      if (actualChannels < 4) {
-        throw new Error("El navegador recibió " + actualChannels + " canal(es). Se necesitan 4 canales USB independientes; revisa el controlador y el modo multicanal de la interfaz.");
+      if (actualChannels < requestedChannels) {
+        throw new Error("El navegador recibió " + actualChannels + " canal(es), pero seleccionaste " + requestedChannels + ". Ajusta el número o revisa el controlador y el modo multicanal de la interfaz.");
       }
-      createTransmitStream(hostInputStream, actualChannels);
+      createTransmitStream(hostInputStream, requestedChannels);
+      $("channelCount").disabled = true;
       if (selectedOutputDeviceId && typeof hostInputContext.setSinkId === "function") {
         await hostInputContext.setSinkId(selectedOutputDeviceId);
       }
@@ -354,7 +460,7 @@
         $("roomCode").textContent = code;
         $("roomInfo").classList.remove("hidden");
         $("stopHost").disabled = false;
-        setStatus("hostStatus", "Interfaz activa: " + (inputTrack.label || "entrada USB") + " · " + actualChannels + " canales.", "ok");
+        setStatus("hostStatus", "Interfaz activa: " + (inputTrack.label || "entrada USB") + " · " + requestedChannels + " canales transmitidos.", "ok");
       });
       hostPeer.on("connection", connection => {
         hostConnections.set(connection.peer, connection);
@@ -422,6 +528,7 @@
     if (hostInputContext && hostInputContext.state !== "closed") hostInputContext.close();
     hostInputStream = null;
     hostInputContext = null;
+    hostSplitter = null;
     hostSendStream = null;
     hostDestinations = [];
     hostChannelNodes = {};
@@ -434,6 +541,7 @@
     $("roomInfo").classList.add("hidden");
     $("stopHost").disabled = true;
     $("startHost").disabled = false;
+    $("channelCount").disabled = false;
     setStatus("hostStatus", "Sala detenida.");
     setStatus("listenerStatus", "");
     updateListenerCount();
@@ -441,18 +549,22 @@
 
   function connectIncomingMix(stream, call) {
     const tracks = stream.getAudioTracks();
-    if (tracks.length < 4) {
-      setStatus("musicianStatus", "La sala envió " + tracks.length + " canal(es); se requieren 4. Revisa la interfaz USB del anfitrión.", "bad");
+    const metadata = call.metadata || {};
+    const channelCount = Number(metadata.channels || tracks.length);
+    if (!Number.isInteger(channelCount) || channelCount < 1 || channelCount > maxChannels) {
+      setStatus("musicianStatus", "La sala indicó una cantidad de canales no válida.", "bad");
       call.close();
       return;
     }
-    channelSources.forEach(source => source.disconnect());
-    channelSources = tracks.slice(0, 4).map((track, index) => {
-      const source = context.createMediaStreamSource(new MediaStream([track]));
-      source.connect(channelNodes[channelSpecs[index].id].gain);
-      return source;
-    });
-    setStatus("musicianStatus", "Audio en vivo conectado: cuatro canales.", "ok");
+    if (tracks.length < channelCount) {
+      setStatus("musicianStatus", "La sala anunció " + channelCount + " canales, pero llegaron " + tracks.length + ". Revisa la conexión y la interfaz del anfitrión.", "bad");
+      call.close();
+      return;
+    }
+    const names = Array.isArray(metadata.channelNames) ? metadata.channelNames : null;
+    configureChannelCount(channelCount, names);
+    routeIncomingMix(tracks.slice(0, channelCount));
+    setStatus("musicianStatus", "Audio en vivo conectado: " + channelCount + " canal(es).", "ok");
     setStatus("audioStatus", "Mezcla en vivo · ajusta cada instrumento a tu gusto.", "ok");
     startMeter();
   }
@@ -482,6 +594,7 @@
     receiverCalls = [];
     channelSources.forEach(source => source.disconnect());
     channelSources = [];
+    incomingMixTracks = [];
     if (receiverPeer) receiverPeer.destroy();
     receiverPeer = null;
     $("connectMusician").disabled = false;
@@ -508,6 +621,9 @@
       incoming.on("close", () => {
         if (type === "talkback") setStatus("talkbackStatus", "Talkback detenido.");
         else {
+          channelSources.forEach(source => source.disconnect());
+          channelSources = [];
+          incomingMixTracks = [];
           setStatus("musicianStatus", "Se cerró la transmisión de la sala.", "bad");
           setStatus("audioStatus", "Esperando conexión con la sala.");
         }
@@ -573,20 +689,21 @@
     resumeActiveAudio().then(() => {
       const audioContext = getActiveAudioContext();
       const nodes = getActiveChannelNodes();
+      const start = audioContext.currentTime + 0.05;
       channelSpecs.forEach((channel, index) => {
         const oscillator = audioContext.createOscillator();
         const gain = audioContext.createGain();
-        oscillator.frequency.value = [440, 330, 220, 165][index];
+        oscillator.frequency.value = 220 + index * 20;
         gain.gain.value = 0.08;
         oscillator.connect(gain).connect(nodes[channel.id].gain);
-        oscillator.start();
-        oscillator.stop(audioContext.currentTime + 0.3 + index * 0.3);
-        window.setTimeout(() => {
+        oscillator.onended = () => {
           oscillator.disconnect();
           gain.disconnect();
-        }, 1600);
+        };
+        oscillator.start(start + index * 0.24);
+        oscillator.stop(start + index * 0.24 + 0.18);
       });
-      setStatus("audioStatus", "Prueba de salida: escucha cuatro tonos breves.", "ok");
+      setStatus("audioStatus", "Prueba de salida: escucha " + channelSpecs.length + " tonos breves, uno por canal.", "ok");
     }).catch(error => setStatus("audioStatus", "No se pudo probar la salida: " + error.message, "bad"));
   }
 
@@ -665,9 +782,12 @@
       moreMe = scene.moreMe;
       $("moreMe").setAttribute("aria-pressed", String(moreMe));
     }
-    ["myInstrument", "master", "limit", "bpm", "clickVolume"].forEach(id => {
+    ["master", "limit", "bpm", "clickVolume"].forEach(id => {
       if (scene[id] !== undefined) $(id).value = scene[id];
     });
+    if (channelSpecs.some(channel => channel.id === scene.myInstrument)) {
+      $("myInstrument").value = scene.myInstrument;
+    }
     channelSpecs.forEach(channel => {
       const saved = scene.channels && scene.channels[channel.id];
       if (saved) {
@@ -767,6 +887,19 @@
   $("backFromMusician").addEventListener("click", backToRoles);
   $("refreshDevices").addEventListener("click", () => {
     enumerateInputs().catch(error => setStatus("hostStatus", "No se pudieron buscar dispositivos: " + error.message, "bad"));
+  });
+  $("channelCount").addEventListener("change", () => {
+    const count = Number($("channelCount").value);
+    if (!Number.isInteger(count) || count < 1 || count > maxChannels) {
+      setStatus("channelCountStatus", "Selecciona un número entero entre 1 y 20.", "bad");
+      return;
+    }
+    try {
+      configureChannelCount(count);
+      setStatus("channelCountStatus", count + " canal(es) seleccionados. La interfaz debe exponer al menos esa cantidad.", "ok");
+    } catch (error) {
+      setStatus("channelCountStatus", "No se pudo configurar: " + error.message, "bad");
+    }
   });
   $("startHost").addEventListener("click", () => {
     startHost().catch(error => {

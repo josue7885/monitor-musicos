@@ -1,5 +1,5 @@
-const CACHE = "livevoz-monitor-pro-v4";
-const ASSETS = ["./", "./index.html", "./app.js?v=pro-4", "./manifest.json"];
+const CACHE = "livevoz-monitor-pro-v5";
+const ASSETS = ["./", "./index.html", "./app.js?v=pro-5", "./manifest.json"];
 self.addEventListener("install", event => event.waitUntil(
   caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting())
 ));

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#071219">
-  <meta name="description" content="Mezclador personal de cuatro canales para músicos con audio en vivo, escenas y talkback.">
+  <meta name="description" content="Mezclador personal de 1 a 20 canales para músicos, con audio en vivo, escenas y talkback.">
   <title>LiveVoz Monitor Pro</title>
   <link rel="manifest" href="./manifest.json">
   <style>
@@ -54,12 +54,12 @@
   <main>
     <header class="brand">
       <div><h1>LiveVoz Monitor Pro</h1><small>Mezcla personal de monitoreo en vivo</small></div>
-      <span class="badge">BETA · 4 CANALES</span>
+      <span class="badge">BETA · 1–20 CANALES</span>
     </header>
 
     <section id="rolePanel" class="panel">
       <h2>Iniciar</h2>
-      <p class="muted">Conecta una interfaz USB de cuatro canales o únete desde el móvil del músico.</p>
+      <p class="muted">Conecta una interfaz USB multicanal o únete desde el móvil del músico. La sala admite de 1 a 20 canales.</p>
       <div class="actions">
         <button id="chooseHost" class="primary">Configurar laptop e interfaz</button>
         <button id="chooseMusician">Entrar como músico</button>
@@ -80,8 +80,12 @@
           <select id="talkbackDevice"></select>
         </label>
       </div>
+      <label class="field" for="channelCount">Canales que se transmitirán (1–20)
+        <input id="channelCount" type="number" min="1" max="20" value="4" inputmode="numeric">
+      </label>
+      <p id="channelCountStatus" class="status" aria-live="polite">4 canales seleccionados. La interfaz debe exponer al menos esa cantidad.</p>
       <button id="refreshDevices" style="margin-top:10px">Buscar dispositivos de audio</button>
-      <p id="hostStatus" class="status" aria-live="polite">Da permiso de micrófono y elige una interfaz que entregue cuatro canales independientes.</p>
+      <p id="hostStatus" class="status" aria-live="polite">Da permiso de micrófono y elige una interfaz multicanal compatible.</p>
       <div id="roomInfo" class="hidden">
         <p>Código para los músicos</p>
         <div class="actions"><strong id="roomCode" class="room-code"></strong><button id="copyCode">Copiar código</button></div>
@@ -164,9 +168,9 @@
       <div id="sceneList" class="scene-list"></div>
     </section>
 
-    <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga cuatro canales separados al navegador. Los canales se transmiten por Internet mediante PeerJS; para la primera prueba, conecta todos los dispositivos a la misma red Wi‑Fi. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. El talkback solo se envía a los dispositivos conectados a esta app; no conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
+    <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga al navegador la cantidad de canales seleccionada (1–20). El soporte real depende del controlador, el navegador y la red; 20 canales necesitan una interfaz y una conexión capaces de transportarlos. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. El talkback solo se envía a los dispositivos conectados a esta app; no conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script src="./app.js?v=pro-4"></script>
+  <script src="./app.js?v=pro-5"></script>
 </body>
 </html>
