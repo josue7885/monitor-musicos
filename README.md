@@ -12,6 +12,20 @@ npm run monitor
 
 La app también está publicada en GitHub Pages. HTTPS es obligatorio para acceder al micrófono desde navegadores móviles.
 
+## Aplicaciones instalables
+
+- **Laptop Windows x64:** desde esta carpeta ejecuta `npm install` y `npm run dist:win`. El instalador portable queda en `dist-desktop/`.
+- **Android:** consulta [android-app/README.md](./android-app/README.md). El APK debug queda en `android-app/android/app/build/outputs/apk/debug/app-debug.apk`.
+
+El APK usa el micrófono del teléfono para crear una sala de un canal. Para transmitir hasta 20 entradas independientes, usa la versión de laptop con una interfaz de audio compatible.
+
+## Descargas
+
+- [APK Android](https://github.com/josue7885/monitor-musicos/releases/download/v1.0.0/LiveVoz-Monitor-Pro-1.0.0-Android.apk)
+- [Aplicación portable Windows x64](https://github.com/josue7885/monitor-musicos/releases/download/v1.0.0/LiveVoz-Monitor-Pro-1.0.0-Windows-x64.exe)
+
+Ambos instaladores se publican como activos de la release `v1.0.0`. El APK está firmado con la clave de depuración de Android.
+
 ## Flujo de uso
 
 1. Abre la app en la laptop y permite el micrófono. La app intenta abrir una sala usando la última interfaz elegida (o la predeterminada la primera vez); si el navegador no da permiso o la interfaz no admite el número de canales configurado, selecciona el dispositivo y pulsa **Iniciar transmisión**.

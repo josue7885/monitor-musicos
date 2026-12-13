@@ -1,0 +1,19 @@
+{
+  "name": "livevoz-monitor-pro-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplicación Android LiveVoz Monitor Pro",
+  "scripts": {
+    "prepare:web": "node scripts/prepare-web.cjs",
+    "android:add": "npm run prepare:web && cap add android",
+    "android:sync": "npm run prepare:web && cap sync android",
+    "android:apk": "npm run android:sync && cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.4.3",
+    "@capacitor/core": "^7.4.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.4.3"
+  }
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">LiveVoz Monitor Pro</string>
+    <string name="title_activity_main">LiveVoz Monitor Pro</string>
+    <string name="package_name">app.livevoz.monitormusicos</string>
+    <string name="custom_url_scheme">app.livevoz.monitormusicos</string>
+</resources>
