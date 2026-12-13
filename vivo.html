@@ -1,0 +1,49 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mi Monitor en vivo</title>
+<style>:root{color-scheme:light dark}body{font:17px system-ui;max-width:520px;margin:auto;padding:16px}
+button,select,input{font:inherit;padding:10px;margin:6px 0;box-sizing:border-box}
+input[type=range],select,button{width:100%}[aria-pressed=true]{background:#ffc53d;color:#000}</style>
+</head><body>
+<h1>Mi Monitor en vivo</h1>
+<div id="inicio"><button id="emisor">Soy la laptop (envío audio)</button>
+<input id="codigo" placeholder="Código de la sala"><button id="musico">Soy músico (escuchar)</button></div>
+<div id="laptop" hidden><label>Entrada de audio<select id="entrada"></select></label><button id="usar">Usar esta entrada</button></div>
+<div id="movil" hidden><label>Yo (canal izquierdo)<input type="range" id="yo" max="100" value="40"></label>
+<label>Banda (canal derecho)<input type="range" id="banda" max="100" value="40"></label>
+<button id="mas" aria-pressed="false">Más yo</button>
+<label>Volumen general<input type="range" id="gen" max="100" value="30"></label></div>
+<p id="estado" role="status"></p>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),decir=t=>$('#estado').textContent=t,PRE='monjm-';
+const estereo=sdp=>sdp.replace('useinbandfec=1','useinbandfec=1;stereo=1;sprop-stereo=1;maxaveragebitrate=192000');
+const audio={echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:2};
+function fallo(e){decir('Error: '+(e.type||e.message)+'. Recarga e inténtalo de nuevo.')}
+$('#emisor').onclick=async()=>{try{
+(await navigator.mediaDevices.getUserMedia({audio:true})).getTracks().forEach(t=>t.stop());
+(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind=='audioinput').forEach(d=>$('#entrada').add(new Option(d.label,d.deviceId)));
+$('#inicio').hidden=true;$('#laptop').hidden=false}catch(e){fallo(e)}};
+$('#usar').onclick=async()=>{try{
+const s=await navigator.mediaDevices.getUserMedia({audio:{...audio,deviceId:{exact:$('#entrada').value}}});
+$('#usar').disabled=true;
+const sala=Math.random().toString(36).slice(2,7),peer=new Peer(PRE+sala);let n=0;
+const canales=s.getAudioTracks()[0].getSettings().channelCount||1;
+peer.on('open',()=>decir(`Código: ${sala}. Canales de entrada: ${canales}. Músicos: 0`));
+peer.on('connection',c=>c.on('open',()=>{peer.call(c.peer,s,{sdpTransform:estereo});decir(`Código: ${sala}. Canales de entrada: ${canales}. Conexiones: ${++n}`)}));
+peer.on('error',fallo)}catch(e){fallo(e)}};
+$('#musico').onclick=()=>{const sala=$('#codigo').value.trim().toLowerCase();if(!sala)return $('#codigo').focus();
+const ctx=new AudioContext({latencyHint:'interactive'});ctx.resume();
+const split=ctx.createChannelSplitter(2),yo=ctx.createGain(),banda=ctx.createGain(),gen=ctx.createGain(),lim=ctx.createDynamicsCompressor();
+lim.threshold.value=-12;lim.ratio.value=20;lim.attack.value=.002;
+split.connect(yo,0);split.connect(banda,1);yo.connect(gen);banda.connect(gen);gen.connect(lim).connect(ctx.destination);
+let boost=false;const aplicar=()=>{yo.gain.value=$('#yo').value/100*(boost?1.6:1);banda.gain.value=$('#banda').value/100;gen.gain.value=$('#gen').value/100};aplicar();
+['#yo','#banda','#gen'].forEach(i=>$(i).oninput=aplicar);
+$('#mas').onclick=e=>{boost=!boost;e.target.setAttribute('aria-pressed',boost);aplicar()};
+$('#inicio').hidden=true;$('#movil').hidden=false;decir('Conectando…');
+const peer=new Peer();peer.on('error',fallo);
+peer.on('open',()=>peer.connect(PRE+sala));
+peer.on('call',call=>{call.answer(undefined,{sdpTransform:estereo});
+call.on('stream',s=>{const a=new Audio();a.muted=true;a.srcObject=s;a.play().catch(()=>{});ctx.createMediaStreamSource(s).connect(split);decir('Conectado')});
+call.on('close',()=>decir('Se cortó la conexión. Recarga la página.'))})};
+</script></body></html>
