@@ -3,85 +3,135 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#08131a">
-  <meta name="description" content="Prototipo de mezcla personal de cuatro canales para músicos.">
-  <title>LiveVoz Monitor</title>
+  <meta name="theme-color" content="#071219">
+  <meta name="description" content="Mezclador personal de cuatro canales para músicos con audio en vivo, escenas y talkback.">
+  <title>LiveVoz Monitor Pro</title>
   <link rel="manifest" href="./manifest.json">
   <style>
-    :root{color-scheme:dark;--bg:#08131a;--panel:#10232d;--line:#29434f;--text:#edf7f8;--muted:#9ab1ba;--accent:#54c7dc;--yellow:#ffc53d;--green:#57d79a;--red:#ff7185}
+    :root{color-scheme:dark;--bg:#071219;--panel:#10232d;--line:#29434f;--text:#edf7f8;--muted:#9ab1ba;--accent:#54c7dc;--yellow:#ffc53d;--green:#57d79a;--red:#ff7185}
     *{box-sizing:border-box}
-    body{margin:0;min-height:100dvh;background:radial-gradient(circle at top,#173642,var(--bg) 55%);color:var(--text);font:16px system-ui,-apple-system,"Segoe UI",sans-serif}
+    body{margin:0;min-height:100dvh;background:radial-gradient(circle at top,#163440,var(--bg) 58%);color:var(--text);font:16px system-ui,-apple-system,"Segoe UI",sans-serif}
     button,input,select{font:inherit}
-    button,input,select{border:1px solid var(--line);border-radius:10px;background:#0c1b22;color:var(--text);padding:10px 12px}
+    button,input,select{border:1px solid var(--line);border-radius:10px;background:#0b1a21;color:var(--text);padding:10px 12px}
     button{font-weight:750;cursor:pointer}
+    button:disabled{opacity:.55;cursor:not-allowed}
     button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     button.primary{background:var(--accent);border-color:#75daea;color:#071219}
     button.warn{background:var(--yellow);border-color:#ffe17c;color:#1c1b10}
+    button.danger{background:#722433;border-color:#9c4251}
     button[aria-pressed=true]{box-shadow:0 0 0 2px var(--accent)}
     .hidden{display:none!important}
-    main{width:min(720px,calc(100% - 24px));margin:auto;padding:16px 0 calc(28px + env(safe-area-inset-bottom))}
+    main{width:min(980px,calc(100% - 24px));margin:auto;padding:16px 0 calc(28px + env(safe-area-inset-bottom))}
     .brand{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
     .brand h1{font-size:1.35rem;margin:0}.brand small,.muted{color:var(--muted)}
+    .badge{border:1px solid #34717c;color:#8ce5f1;border-radius:99px;padding:5px 9px;font-size:.7rem;font-weight:800;letter-spacing:.06em}
     .panel{background:linear-gradient(145deg,var(--panel),#0b1a21);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
     .panel h2{font-size:1rem;margin:0 0 10px}
     .grid,.channels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
     .channel{background:#09171d;border:1px solid #263e49;border-radius:12px;padding:12px}
     .channel h3{margin:0 0 8px;font-size:.95rem}
+    .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+    .actions>*{flex:1}
     .field{display:grid;gap:6px;margin-top:10px}
     label{color:#bed0d6;font-size:.8rem}
     input[type=range]{width:100%;accent-color:var(--accent);height:30px;padding:0}
     .range-value{float:right;color:var(--muted);font-variant-numeric:tabular-nums}
-    .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-    .actions>*{flex:1}
+    .status{min-height:1.4em;color:var(--muted);font-size:.86rem;line-height:1.45;margin:8px 0 0}
+    .status.ok{color:var(--green)}.status.bad{color:var(--red)}
     .meter{height:8px;border-radius:99px;background:#071016;overflow:hidden;margin-top:10px}
     .meter span{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--green),var(--yellow),var(--red));transition:width .08s linear}
     .scene-list{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
     .scene-list button{white-space:nowrap}
     .notice{font-size:.78rem;line-height:1.5;margin:10px 2px}
-    .status{min-height:1.4em;color:var(--muted);font-size:.85rem;margin:8px 0 0}
-    @media(max-width:520px){main{width:calc(100% - 16px)}.channels,.grid{grid-template-columns:1fr}}
+    .room-code{font-size:1.5rem;font-weight:900;letter-spacing:.2em;color:var(--accent)}
+    .device-name{overflow-wrap:anywhere}
+    @media(max-width:620px){main{width:calc(100% - 16px)}.channels,.grid{grid-template-columns:1fr}.brand{align-items:flex-start;gap:8px}.badge{white-space:nowrap}}
   </style>
 </head>
 <body>
   <main>
     <header class="brand">
-      <div><h1>LiveVoz Monitor</h1><small>Prototipo de mezcla personal</small></div>
-      <button id="installBtn" class="hidden">Instalar</button>
+      <div><h1>LiveVoz Monitor Pro</h1><small>Mezcla personal de monitoreo en vivo</small></div>
+      <span class="badge">BETA · 4 CANALES</span>
     </header>
 
-    <section class="panel">
-      <h2>Tu mezcla</h2>
+    <section id="rolePanel" class="panel">
+      <h2>Iniciar</h2>
+      <p class="muted">Conecta una interfaz USB de cuatro canales o únete desde el móvil del músico.</p>
+      <div class="actions">
+        <button id="chooseHost" class="primary">Configurar laptop e interfaz</button>
+        <button id="chooseMusician">Entrar como músico</button>
+      </div>
+    </section>
+
+    <section id="hostPanel" class="panel hidden">
+      <div class="actions">
+        <button id="backFromHost">Atrás</button>
+        <button id="startHost" class="primary">Iniciar transmisión</button>
+        <button id="stopHost" class="danger" disabled>Detener sala</button>
+      </div>
+      <div class="grid" style="margin-top:10px">
+        <label class="field" for="interfaceDevice">Interfaz USB (entrada multicanal)
+          <select id="interfaceDevice"></select>
+        </label>
+        <label class="field" for="talkbackDevice">Micrófono del director (talkback)
+          <select id="talkbackDevice"></select>
+        </label>
+      </div>
+      <button id="refreshDevices" style="margin-top:10px">Buscar dispositivos de audio</button>
+      <p id="hostStatus" class="status" aria-live="polite">Da permiso de micrófono y elige una interfaz que entregue cuatro canales independientes.</p>
+      <div id="roomInfo" class="hidden">
+        <p>Código para los músicos</p>
+        <div class="actions"><strong id="roomCode" class="room-code"></strong><button id="copyCode">Copiar código</button></div>
+        <p id="listenerStatus" class="status" aria-live="polite"></p>
+        <button id="talkbackToggle" class="warn" aria-pressed="false" disabled>Iniciar talkback</button>
+      </div>
+    </section>
+
+    <section id="musicianPanel" class="panel hidden">
+      <div class="actions"><button id="backFromMusician">Atrás</button><button id="disconnectMusician" class="danger" disabled>Desconectar</button></div>
+      <label class="field" for="joinCode">Código de sala
+        <input id="joinCode" inputmode="text" maxlength="8" autocomplete="off" placeholder="Ej. A7K2M9Q4">
+      </label>
+      <button id="connectMusician" class="primary" style="margin-top:10px">Conectar y escuchar</button>
+      <p id="musicianStatus" class="status" aria-live="polite">Usa audífonos conectados al dispositivo. El audio en vivo requiere una conexión estable.</p>
+    </section>
+
+    <section id="monitorPanel" class="panel hidden">
+      <h2>Mi mezcla</h2>
       <div class="grid">
         <div class="channel">
           <label for="myInstrument">Mi instrumento</label>
           <select id="myInstrument" style="width:100%;margin-top:6px">
             <option value="voice">Voz</option><option value="guitar">Guitarra</option><option value="bass">Bajo</option><option value="drums">Batería</option>
           </select>
+          <button id="moreMe" class="warn" aria-pressed="false" style="width:100%;margin-top:10px">Más yo</button>
         </div>
         <div class="channel">
-          <label for="master">Volumen general <span id="masterValue" class="range-value">50%</span></label>
-          <input id="master" type="range" min="0" max="100" value="50">
-          <label for="limit">Límite de salida <span id="limitValue" class="range-value">55%</span></label>
+          <label for="master">Volumen general <span id="masterValue" class="range-value">45%</span></label>
+          <input id="master" type="range" min="0" max="100" value="45">
+          <label for="limit">Límite digital de salida <span id="limitValue" class="range-value">55%</span></label>
           <input id="limit" type="range" min="10" max="80" value="55">
           <div class="meter" role="meter" aria-label="Nivel de salida" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="outputMeter"></span></div>
         </div>
       </div>
       <div id="channels" class="channels" style="margin-top:10px"></div>
       <div class="actions" style="margin-top:10px">
-        <button id="moreMe" class="warn" aria-pressed="false">Más yo</button>
-        <button id="audioToggle" class="primary" aria-pressed="false">Activar audio de prueba</button>
+        <button id="testOutput">Probar audífonos</button>
+        <button id="muteOutput" aria-pressed="false">Silenciar mezcla</button>
       </div>
-      <p id="audioStatus" class="status" aria-live="polite">Audio de prueba apagado.</p>
+      <p id="audioStatus" class="status" aria-live="polite">Esperando conexión con la sala.</p>
+      <p id="talkbackStatus" class="status" aria-live="polite"></p>
     </section>
 
-    <section class="panel">
+    <section id="metronomePanel" class="panel hidden">
       <h2>Metrónomo y guías</h2>
       <div class="actions">
         <button id="clickToggle" aria-pressed="false">Iniciar click</button>
         <label for="bpm">BPM <input id="bpm" type="number" min="40" max="240" value="90" style="width:82px"></label>
       </div>
-      <label class="field" for="clickVolume">Volumen del click <span id="clickVolumeValue" class="range-value">45%</span>
-        <input id="clickVolume" type="range" min="0" max="100" value="45">
+      <label class="field" for="clickVolume">Volumen del click <span id="clickVolumeValue" class="range-value">35%</span>
+        <input id="clickVolume" type="range" min="0" max="100" value="35">
       </label>
       <div class="actions" style="margin-top:10px">
         <button data-guide="Intro">Intro</button><button data-guide="Verso">Verso</button><button data-guide="Coro">Coro</button><button data-guide="Puente">Puente</button>
@@ -89,7 +139,7 @@
       <p id="guideStatus" class="status" aria-live="polite"></p>
     </section>
 
-    <section class="panel">
+    <section id="scenesPanel" class="panel hidden">
       <h2>Escenas por canción</h2>
       <div class="actions">
         <input id="sceneName" aria-label="Nombre de la canción" placeholder="Nombre de la canción" maxlength="40">
@@ -99,8 +149,9 @@
       <div id="sceneList" class="scene-list"></div>
     </section>
 
-    <p class="muted notice">Demo: los canales generan tonos de prueba; todavía no mezclan entradas reales ni incluyen talkback. Usa audífonos con cable y empieza con volumen bajo. El limitador digital puede reducir picos, pero no garantiza protección auditiva ni sustituye un limitador de hardware.</p>
+    <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga cuatro canales separados al navegador. Los canales se transmiten por Internet mediante PeerJS; para la primera prueba, conecta todos los dispositivos a la misma red Wi‑Fi. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. El talkback solo se envía a los dispositivos conectados a esta app; no conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
   </main>
-  <script src="./app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="./app.js?v=pro-1"></script>
 </body>
 </html>

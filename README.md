@@ -1,24 +1,29 @@
-# LiveVoz Monitor
+# LiveVoz Monitor Pro
 
-Prototipo instalable de mezcla personal para músicos.
+Mezclador web de monitoreo personal para ensayos con cuatro canales USB.
 
 ## Probar
 
-En el proyecto LiveVoz Teleprompter:
+Desde la raíz del proyecto LiveVoz Teleprompter:
 
 ```sh
 npm run monitor
 ```
 
-Abre `http://localhost:4174`. Para este repositorio independiente, basta con servir la carpeta desde cualquier servidor estático o abrir la página publicada en GitHub Pages.
+La app también está publicada en GitHub Pages. HTTPS es obligatorio para acceder al micrófono desde navegadores móviles.
 
-## Funciones de la demo
+## Flujo de uso
 
-- Controles de volumen y paneo para voz, guitarra, bajo y batería.
-- Selector del instrumento propio y botón **Más yo**.
-- Volumen general con limitador digital de salida.
-- Escenas por canción guardadas en el almacenamiento local del dispositivo.
-- Metrónomo ajustable y guías habladas de intro, verso, coro y puente.
-- Tonos sintéticos para probar los controles de audio.
+1. Conecta a la laptop una interfaz USB cuyo controlador exponga cuatro canales de entrada independientes.
+2. En la app, elige **Configurar laptop e interfaz**, concede permiso de audio, selecciona la interfaz y abre la sala.
+3. En cada dispositivo de músico, entra como músico, escribe el código y conecta audífonos.
+4. Ajusta voz, guitarra, bajo y batería por separado. El click y las escenas se guardan/localizan en el dispositivo del músico.
+5. El director puede habilitar el talkback; su audio llega a los clientes conectados, no a una salida FOH controlada por la aplicación.
 
-Esta versión es una demo: no recibe ni transmite señales reales de instrumentos y no incluye talkback. El limitador digital no garantiza protección auditiva; usa audífonos con cable y empieza con volumen bajo.
+## Requisitos y límites
+
+- La entrada del navegador debe reportar cuatro canales reales. Si el navegador o el controlador la reducen a uno o dos, la app no abre la sala; habilita el modo multicanal del controlador.
+- La señal se transmite con WebRTC y PeerJS. Los dispositivos deben tener Internet para señalización; la primera prueba debe hacerse en la misma red Wi-Fi. Redes estrictas pueden requerir un servidor TURN que esta versión no configura.
+- Esta versión no mezcla audio de instrumentos sintéticos durante el modo en vivo. **Probar audífonos** reproduce tonos breves.
+- El limitador es digital; no sustituye un limitador de hardware ni garantiza protección auditiva. Empieza con volumen bajo y usa audífonos con cable.
+- El talkback solo se mantiene privado si la salida de los dispositivos músicos va a audífonos y no se devuelve a PA/FOH.
