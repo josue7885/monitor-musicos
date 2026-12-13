@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#071219">
-  <meta name="description" content="Mezclador personal de 1 a 20 canales para músicos, con perfiles, escenas, talkback por grupos y control de conexión.">
+  <meta name="description" content="Mezclador de monitoreo para laptop y móvil con salas automáticas, perfiles, escenas y talkback.">
   <title>LiveVoz Monitor Pro</title>
   <link rel="manifest" href="./manifest.json">
   <style>
@@ -67,7 +67,7 @@
 
     <section id="rolePanel" class="panel">
       <h2>Iniciar</h2>
-      <p class="muted">Conecta una interfaz USB multicanal o únete desde el móvil del músico. La sala admite de 1 a 20 canales.</p>
+      <p class="muted">La laptop intenta crear la sala al abrir. En el móvil puedes unirte con el enlace/código guardado o crear una sala propia.</p>
       <div class="actions">
         <button id="chooseHost" class="primary">Configurar laptop e interfaz</button>
         <button id="chooseMusician">Entrar como músico</button>
@@ -80,6 +80,7 @@
         <button id="startHost" class="primary">Iniciar transmisión</button>
         <button id="stopHost" class="danger" disabled>Detener sala</button>
       </div>
+      <button id="activateHostAudio" class="primary hidden" style="margin-top:10px">Activar audio</button>
       <div class="grid" style="margin-top:10px">
         <label class="field" for="interfaceDevice">Interfaz USB (entrada multicanal)
           <select id="interfaceDevice"></select>
@@ -102,7 +103,7 @@
       <p id="hostConnectionHealth" class="status" aria-live="polite">Conexión: esperando músicos.</p>
       <div id="roomInfo" class="hidden">
         <p>Código para los músicos</p>
-        <div class="actions"><strong id="roomCode" class="room-code"></strong><button id="copyCode">Copiar código</button></div>
+        <div class="actions"><strong id="roomCode" class="room-code"></strong><button id="copyCode">Copiar código</button><button id="shareRoomLink">Copiar enlace para músicos</button></div>
         <p id="listenerStatus" class="status" aria-live="polite"></p>
         <ul id="musicianRoster" class="roster"></ul>
         <label class="field" for="talkbackTarget">Destino del talkback
@@ -124,6 +125,8 @@
         <input id="joinCode" inputmode="text" maxlength="8" autocomplete="off" placeholder="Ej. A7K2M9Q4">
       </label>
       <button id="connectMusician" class="primary" style="margin-top:10px">Conectar y escuchar</button>
+      <button id="activateMusicianAudio" class="primary hidden" style="margin-top:10px">Activar audio</button>
+      <button id="createOwnRoom" class="warn hidden" style="margin-top:10px">Crear mi propia sala (usar micrófono)</button>
       <p id="musicianStatus" class="status" aria-live="polite">Usa audífonos conectados al dispositivo. El audio en vivo requiere una conexión estable.</p>
       <p id="musicianConnectionHealth" class="status" aria-live="polite">Conexión: sin medir.</p>
       <div class="channel" style="margin-top:10px">
@@ -231,6 +234,6 @@
     <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga al navegador la cantidad de canales seleccionada (1–20). El soporte real depende del controlador, el navegador y la red; 20 canales necesitan una interfaz y una conexión capaces de transportarlos. Los grupos de talkback son una comodidad, no un control de acceso: cada músico elige su grupo. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. No conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script src="./app.js?v=pro-6"></script>
+  <script src="./app.js?v=pro-9"></script>
 </body>
 </html>

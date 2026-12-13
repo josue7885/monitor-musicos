@@ -19,7 +19,10 @@
   const channelLayoutKey = "livevoz-monitor-channel-layout";
   const storageKey = "livevoz-monitor-scenes";
   const profileStorageKey = "livevoz-monitor-profiles";
+  const interfaceDeviceStorageKey = "livevoz-monitor-interface-device";
+  const savedRoomCodeKey = "livevoz-monitor-last-room";
   const roomPrefix = "livevoz-monitor-";
+  const roomCodePattern = /^[A-HJ-NP-Z2-9]{8}$/;
   const musicianGroups = {
     voices: "Voces",
     rhythm: "Ritmo",
@@ -521,6 +524,12 @@
     permissionStream.getTracks().forEach(track => track.stop());
     const devices = await navigator.mediaDevices.enumerateDevices();
     const inputs = devices.filter(device => device.kind === "audioinput");
+    let savedInterfaceDeviceId = "";
+    try {
+      savedInterfaceDeviceId = localStorage.getItem(interfaceDeviceStorageKey) || "";
+    } catch (error) {
+      setStatus("hostStatus", "No se pudo leer la interfaz guardada: " + error.message, "bad");
+    }
     ["interfaceDevice", "talkbackDevice"].forEach(id => {
       const select = $(id);
       const previous = select.value;
@@ -531,10 +540,18 @@
         option.textContent = device.label || "Entrada " + (index + 1);
         select.appendChild(option);
       });
-      if (inputs.some(device => device.deviceId === previous)) select.value = previous;
+      const preferred = id === "interfaceDevice" ? previous || savedInterfaceDeviceId : previous;
+      if (inputs.some(device => device.deviceId === preferred)) select.value = preferred;
     });
     if (!inputs.length) throw new Error("No se encontraron entradas de audio.");
     setStatus("hostStatus", inputs.length + " entrada(s) disponibles. Selecciona la interfaz USB multicanal.", "ok");
+    if ($("interfaceDevice").value) {
+      try {
+        localStorage.setItem(interfaceDeviceStorageKey, $("interfaceDevice").value);
+      } catch (error) {
+        setStatus("hostStatus", "No se pudo guardar la interfaz seleccionada: " + error.message, "bad");
+      }
+    }
   }
 
   async function enumerateOutputs() {
@@ -754,7 +771,8 @@
     connectionMonitorTimer = null;
   }
 
-  async function startHost() {
+  async function startHost(options) {
+    const automatic = Boolean(options && options.automatic);
     if (!window.Peer) throw new Error("No se pudo cargar el servicio de conexión. Revisa Internet y recarga.");
     $("startHost").disabled = true;
     try {
@@ -785,8 +803,25 @@
       if (selectedOutputDeviceId && typeof hostInputContext.setSinkId === "function") {
         await hostInputContext.setSinkId(selectedOutputDeviceId);
       }
-      if (hostInputContext.state !== "running") await hostInputContext.resume();
-      startMeter();
+      if (hostInputContext.state !== "running") {
+        if (automatic) {
+          $("activateHostAudio").classList.remove("hidden");
+          const audioContext = hostInputContext;
+          audioContext.resume().then(() => {
+            if (hostInputContext !== audioContext) return;
+            $("activateHostAudio").classList.add("hidden");
+            startMeter();
+          }).catch(error => {
+            if (hostInputContext !== audioContext) return;
+            setStatus("hostStatus", "La sala puede abrir, pero el navegador necesita que pulses «Activar audio»: " + error.message, "bad");
+          });
+        } else {
+          await hostInputContext.resume();
+          startMeter();
+        }
+      } else {
+        startMeter();
+      }
       inputTrack.addEventListener("ended", () => setStatus("hostStatus", "La interfaz dejó de enviar audio. Revisa el cable y el dispositivo.", "bad"), { once: true });
       const code = makeRoomCode();
       hostPeer = new Peer(roomPrefix + code);
@@ -795,7 +830,11 @@
         $("roomCode").textContent = code;
         $("roomInfo").classList.remove("hidden");
         $("stopHost").disabled = false;
-        setStatus("hostStatus", "Interfaz activa: " + (inputTrack.label || "entrada USB") + " · " + requestedChannels + " canales transmitidos.", "ok");
+        const audioReady = hostInputContext.state === "running";
+        $("activateHostAudio").classList.toggle("hidden", audioReady);
+        setStatus("hostStatus", audioReady
+          ? "Interfaz activa: " + (inputTrack.label || "entrada USB") + " · " + requestedChannels + " canales transmitidos."
+          : "Sala creada. Pulsa «Activar audio» para habilitar la transmisión en este navegador.", audioReady ? "ok" : "");
       });
       hostPeer.on("connection", connection => {
         hostConnections.set(connection.peer, connection);
@@ -913,6 +952,7 @@
     $("roomInfo").classList.add("hidden");
     $("stopHost").disabled = true;
     $("startHost").disabled = false;
+    $("activateHostAudio").classList.add("hidden");
     $("channelCount").disabled = false;
     renderHostChannelNames();
     setStatus("hostStatus", "Sala detenida.");
@@ -1042,15 +1082,27 @@
     }
   }
 
-  async function connectMusician() {
+  async function connectMusician(options) {
+    const automatic = Boolean(options && options.automatic);
     if (!window.Peer) throw new Error("No se pudo cargar el servicio de conexión. Revisa Internet y recarga.");
     const code = $("joinCode").value.trim().toUpperCase();
-    if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) throw new Error("Escribe el código de sala de ocho caracteres.");
+    if (!roomCodePattern.test(code)) throw new Error("Escribe el código de sala de ocho caracteres.");
+    try {
+      localStorage.setItem(savedRoomCodeKey, code);
+    } catch (error) {
+      setStatus("musicianStatus", "No se pudo guardar el código para la próxima vez: " + error.message, "bad");
+    }
     if (receiverPeer) disconnectMusician();
     manualDisconnect = false;
     roomReconnectAttempt = 0;
     $("connectMusician").disabled = true;
-    await resumeAudio();
+    if (automatic) {
+      createAudioGraph();
+      $("activateMusicianAudio").classList.remove("hidden");
+    } else {
+      await resumeAudio();
+      $("activateMusicianAudio").classList.toggle("hidden", context.state === "running");
+    }
     receiverPeer = new Peer();
     receiverPeer.on("call", incoming => {
       const type = incoming.metadata && incoming.metadata.type;
@@ -1473,14 +1525,17 @@
     setStatus("guideStatus", "Guía vocal: " + text + ".", "ok");
   }
 
-  function showMusicianMode() {
+  function showMusicianMode(options) {
     activeRole = "musician";
     $("rolePanel").classList.add("hidden");
     $("musicianPanel").classList.remove("hidden");
     $("monitorPanel").classList.remove("hidden");
     $("metronomePanel").classList.remove("hidden");
     $("scenesPanel").classList.remove("hidden");
-    resumeAudio().catch(error => setStatus("audioStatus", "Audio listo al conectar: " + error.message));
+    if (!(options && options.automatic)) {
+      resumeAudio().then(() => $("activateMusicianAudio").classList.add("hidden"))
+        .catch(error => setStatus("audioStatus", "Audio listo al conectar: " + error.message));
+    }
     enumerateOutputs().catch(error => setStatus("outputStatus", "No se pudieron buscar salidas: " + error.message, "bad"));
   }
 
@@ -1493,15 +1548,87 @@
     renderHostChannelNames();
   }
 
-  function showHostMode() {
+  function showHostMode(options) {
+    const settings = options || {};
     activeRole = "host";
-    restoreHostChannelLayout();
+    if (settings.mobileHost) {
+      configureChannelCount(1);
+      $("channelCount").value = "1";
+      setStatus("channelCountStatus", "Sala móvil: se transmitirá el micrófono como un canal.", "");
+    } else {
+      restoreHostChannelLayout();
+    }
     $("rolePanel").classList.add("hidden");
+    $("musicianPanel").classList.add("hidden");
     $("hostPanel").classList.remove("hidden");
     $("monitorPanel").classList.remove("hidden");
     $("metronomePanel").classList.remove("hidden");
     $("scenesPanel").classList.remove("hidden");
-    enumerateInputs().then(enumerateOutputs).catch(error => setStatus("hostStatus", "No se pudieron buscar dispositivos: " + error.message, "bad"));
+    if (settings.skipDeviceScan) return;
+    enumerateInputs().then(enumerateOutputs).then(() => {
+      if (settings.automatic) return startHost({ automatic: true });
+    }).catch(error => setStatus("hostStatus", settings.automatic
+      ? "No se pudo iniciar automáticamente: " + error.message + ". Revisa el permiso y pulsa Iniciar transmisión."
+      : "No se pudieron buscar dispositivos: " + error.message, "bad"));
+  }
+
+  function isMobileDevice() {
+    if (navigator.userAgentData && typeof navigator.userAgentData.mobile === "boolean") {
+      return navigator.userAgentData.mobile;
+    }
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+      navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  }
+
+  function createMobileRoom() {
+    disconnectMusician();
+    showHostMode({ mobileHost: true, skipDeviceScan: true });
+    startHost().catch(error => {
+      setStatus("hostStatus", "No se pudo crear la sala móvil: " + error.message, "bad");
+      $("startHost").disabled = false;
+    });
+  }
+
+  function startAutomaticMode() {
+    if (!isMobileDevice()) {
+      showHostMode({ automatic: true });
+      return;
+    }
+    $("createOwnRoom").classList.remove("hidden");
+    showMusicianMode({ automatic: true });
+    const params = new URLSearchParams(window.location.search);
+    const linkedCode = (params.get("room") || "").trim().toUpperCase();
+    const savedCode = (localStorage.getItem(savedRoomCodeKey) || "").trim().toUpperCase();
+    const code = roomCodePattern.test(linkedCode) ? linkedCode : savedCode;
+    if (!roomCodePattern.test(code)) {
+      setStatus("musicianStatus", "No hay una sala guardada. Escribe el código para unirte o crea tu propia sala.", "");
+      return;
+    }
+    $("joinCode").value = code;
+    setStatus("musicianStatus", "Intentando reconectar automáticamente a la sala " + code + "…", "");
+    window.setTimeout(() => {
+      connectMusician({ automatic: true }).catch(error => {
+        $("connectMusician").disabled = false;
+        setStatus("musicianStatus", "No se pudo conectar automáticamente: " + error.message + ". Puedes reintentar o crear tu propia sala.", "bad");
+      });
+    }, 0);
+  }
+
+  async function activateAudio() {
+    try {
+      if (activeRole === "host") await resumeActiveAudio();
+      else await resumeAudio();
+      $("activateHostAudio").classList.add("hidden");
+      $("activateMusicianAudio").classList.add("hidden");
+      if (activeRole === "host" && hostPeer) {
+        setStatus("hostStatus", "Audio activo. Comparte el código de sala " + $("roomCode").textContent + ".", "ok");
+      } else if (activeRole === "musician" && activeMixCall) {
+        setStatus("audioStatus", "Audio activo · mezcla en vivo.", "ok");
+      }
+    } catch (error) {
+      const statusId = activeRole === "host" ? "hostStatus" : "musicianStatus";
+      setStatus(statusId, "No se pudo activar el audio: " + error.message, "bad");
+    }
   }
 
   function backToRoles() {
@@ -1528,6 +1655,13 @@
   $("refreshDevices").addEventListener("click", () => {
     enumerateInputs().catch(error => setStatus("hostStatus", "No se pudieron buscar dispositivos: " + error.message, "bad"));
   });
+  $("interfaceDevice").addEventListener("change", event => {
+    try {
+      localStorage.setItem(interfaceDeviceStorageKey, event.currentTarget.value);
+    } catch (error) {
+      setStatus("hostStatus", "No se pudo guardar la interfaz seleccionada: " + error.message, "bad");
+    }
+  });
   $("channelCount").addEventListener("change", () => {
     const count = Number($("channelCount").value);
     if (!Number.isInteger(count) || count < 1 || count > maxChannels) {
@@ -1547,7 +1681,19 @@
       $("startHost").disabled = false;
     });
   });
+  $("activateHostAudio").addEventListener("click", activateAudio);
+  $("activateMusicianAudio").addEventListener("click", activateAudio);
   $("stopHost").addEventListener("click", stopHost);
+  $("shareRoomLink").addEventListener("click", async () => {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("room", $("roomCode").textContent);
+      await navigator.clipboard.writeText(url.toString());
+      setStatus("listenerStatus", "Enlace copiado. Al abrirlo, el músico intentará conectarse automáticamente.", "ok");
+    } catch (error) {
+      setStatus("listenerStatus", "No se pudo copiar el enlace: " + error.message + ". Comparte el código " + $("roomCode").textContent + ".", "bad");
+    }
+  });
   $("copyCode").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("roomCode").textContent);
@@ -1611,6 +1757,7 @@
       $("connectMusician").disabled = false;
     });
   });
+  $("createOwnRoom").addEventListener("click", createMobileRoom);
   $("disconnectMusician").addEventListener("click", disconnectMusician);
   $("moreMe").addEventListener("click", event => {
     moreMe = !moreMe;
@@ -1690,4 +1837,5 @@
       if (!$("hostPanel").classList.contains("hidden")) setStatus("hostStatus", "Modo sin conexión no disponible: " + error.message, "bad");
     });
   }
+  startAutomaticMode();
 })();
