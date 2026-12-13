@@ -10,13 +10,20 @@
   ];
   const storageKey = "livevoz-monitor-scenes";
   const roomPrefix = "livevoz-monitor-";
+  let activeRole = null;
+  let selectedOutputDeviceId = "";
   let context = null;
   let master = null;
   let limiter = null;
   let clipper = null;
   let analyser = null;
   let channelNodes = {};
+  let hostChannelNodes = {};
   let channelSources = [];
+  let hostOutputMaster = null;
+  let hostOutputLimiter = null;
+  let hostOutputClipper = null;
+  let hostAnalyser = null;
   let talkbackGain = null;
   let hostPeer = null;
   let receiverPeer = null;
@@ -62,7 +69,7 @@
         "<h3>" + channel.name + "</h3>" +
         '<label for="' + channel.id + 'Volume">Volumen <span class="range-value" id="' + channel.id + 'Value">55%</span></label>' +
         '<input id="' + channel.id + 'Volume" type="range" min="0" max="100" value="55">' +
-        '<label for="' + channel.id + 'Pan">Paneo <span class="range-value" id="' + channel.id + 'PanValue">Centro</span></label>' +
+        '<label for="' + channel.id + 'Pan">Paneo L / R <span class="range-value" id="' + channel.id + 'PanValue">Centro</span></label>' +
         '<input id="' + channel.id + 'Pan" type="range" min="-100" max="100" value="0">';
       container.appendChild(article);
       $(channel.id + "Volume").addEventListener("input", applyMix);
@@ -100,8 +107,53 @@
 
   async function resumeAudio() {
     createAudioGraph();
+    if (selectedOutputDeviceId && typeof context.setSinkId === "function") await context.setSinkId(selectedOutputDeviceId);
     if (context.state !== "running") await context.resume();
     startMeter();
+  }
+
+  function getActiveAudioContext() {
+    return activeRole === "host" ? hostInputContext : context;
+  }
+
+  function getActiveMaster() {
+    return activeRole === "host" ? hostOutputMaster : master;
+  }
+
+  function getActiveChannelNodes() {
+    return activeRole === "host" ? hostChannelNodes : channelNodes;
+  }
+
+  async function resumeActiveAudio() {
+    if (activeRole !== "host") {
+      await resumeAudio();
+      return;
+    }
+    if (!hostInputContext) throw new Error("Inicia la sala para activar la salida AUX de la laptop.");
+    if (hostInputContext.state !== "running") await hostInputContext.resume();
+    startMeter();
+  }
+
+  function createHostOutputGraph(splitter) {
+    hostOutputMaster = hostInputContext.createGain();
+    hostOutputLimiter = hostInputContext.createDynamicsCompressor();
+    hostOutputClipper = hostInputContext.createWaveShaper();
+    hostAnalyser = hostInputContext.createAnalyser();
+    hostAnalyser.fftSize = 256;
+    hostOutputLimiter.knee.value = 0;
+    hostOutputLimiter.ratio.value = 20;
+    hostOutputLimiter.attack.value = 0.003;
+    hostOutputLimiter.release.value = 0.12;
+    hostOutputMaster.connect(hostOutputLimiter).connect(hostOutputClipper).connect(hostAnalyser).connect(hostInputContext.destination);
+    hostChannelNodes = {};
+    channelSpecs.forEach((channel, index) => {
+      const gain = hostInputContext.createGain();
+      const pan = hostInputContext.createStereoPanner();
+      splitter.connect(gain, index, 0);
+      gain.connect(pan).connect(hostOutputMaster);
+      hostChannelNodes[channel.id] = { gain: gain, pan: pan };
+    });
+    applyMix();
   }
 
   function applyMix() {
@@ -109,12 +161,17 @@
       const volume = Number($(channel.id + "Volume").value);
       const pan = Number($(channel.id + "Pan").value);
       $(channel.id + "Value").textContent = volume + "%";
-      $(channel.id + "PanValue").textContent = pan === 0 ? "Centro" : Math.abs(pan) + "% " + (pan < 0 ? "izq." : "der.");
+      $(channel.id + "PanValue").textContent = pan === 0 ? "Centro" : Math.abs(pan) + "% " + (pan < 0 ? "L" : "R");
       const node = channelNodes[channel.id];
       if (node) {
         const selected = $("myInstrument").value === channel.id;
         node.gain.gain.value = volume / 100 * (moreMe && selected ? 0.72 : 0.48);
         node.pan.pan.value = pan / 100;
+      }
+      const hostNode = hostChannelNodes[channel.id];
+      if (hostNode) {
+        hostNode.gain.gain.value = volume / 100 * (moreMe && $("myInstrument").value === channel.id ? 0.72 : 0.48);
+        hostNode.pan.pan.value = pan / 100;
       }
     });
 
@@ -124,28 +181,33 @@
     $("limitValue").textContent = limitValue + "%";
     $("clickVolumeValue").textContent = $("clickVolume").value + "%";
     if (master) master.gain.value = outputMuted ? 0 : masterValue / 100;
+    if (hostOutputMaster) hostOutputMaster.gain.value = outputMuted ? 0 : masterValue / 100;
     if (limiter) limiter.threshold.value = 20 * Math.log10(limitValue / 100);
+    if (hostOutputLimiter) hostOutputLimiter.threshold.value = 20 * Math.log10(limitValue / 100);
+    const ceiling = limitValue / 100;
+    const curve = new Float32Array(2049);
+    for (let index = 0; index < curve.length; index += 1) {
+      curve[index] = Math.max(-ceiling, Math.min(ceiling, index / 1024 - 1));
+    }
     if (clipper) {
-      const ceiling = limitValue / 100;
-      const curve = new Float32Array(2049);
-      for (let index = 0; index < curve.length; index += 1) {
-        curve[index] = Math.max(-ceiling, Math.min(ceiling, index / 1024 - 1));
-      }
       clipper.curve = curve;
     }
+    if (hostOutputClipper) hostOutputClipper.curve = new Float32Array(curve);
   }
 
   function startMeter() {
-    if (!analyser || meterFrame !== null) return;
-    const values = new Uint8Array(analyser.fftSize);
+    const activeAnalyser = activeRole === "host" ? hostAnalyser : analyser;
+    if (!activeAnalyser || meterFrame !== null) return;
+    const values = new Uint8Array(activeAnalyser.fftSize);
     const tick = () => {
-      analyser.getByteTimeDomainData(values);
+      activeAnalyser.getByteTimeDomainData(values);
       let peak = 0;
       for (const value of values) peak = Math.max(peak, Math.abs(value - 128) / 128);
       const level = Math.round(Math.min(1, peak) * 100);
       $("outputMeter").style.width = level + "%";
       $("outputMeter").parentElement.setAttribute("aria-valuenow", String(level));
-      if (context && context.state === "running") meterFrame = requestAnimationFrame(tick);
+      const activeContext = activeRole === "host" ? hostInputContext : context;
+      if (activeContext && activeContext.state === "running") meterFrame = requestAnimationFrame(tick);
       else meterFrame = null;
     };
     meterFrame = requestAnimationFrame(tick);
@@ -175,6 +237,46 @@
     setStatus("hostStatus", inputs.length + " entrada(s) disponibles. Selecciona la interfaz USB multicanal.", "ok");
   }
 
+  async function enumerateOutputs() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      throw new Error("Este navegador no permite consultar las salidas de audio.");
+    }
+    const outputs = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === "audiooutput");
+    const select = $("outputDevice");
+    select.replaceChildren();
+    const defaultOption = document.createElement("option");
+    defaultOption.value = "";
+    defaultOption.textContent = "Predeterminada del sistema (AUX L/R)";
+    select.appendChild(defaultOption);
+    outputs.forEach((device, index) => {
+      if (!device.deviceId || device.deviceId === "default") return;
+      const option = document.createElement("option");
+      option.value = device.deviceId;
+      option.textContent = device.label || "Salida " + (index + 1);
+      select.appendChild(option);
+    });
+    select.value = selectedOutputDeviceId;
+    if (select.value !== selectedOutputDeviceId) {
+      selectedOutputDeviceId = "";
+      select.value = "";
+    }
+  }
+
+  async function applyOutputDevice(deviceId, label) {
+    const audioContext = getActiveAudioContext();
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    const supportsSinkSelection = audioContext
+      ? typeof audioContext.setSinkId === "function"
+      : AudioContextConstructor && typeof AudioContextConstructor.prototype.setSinkId === "function";
+    if (!supportsSinkSelection && deviceId) {
+      throw new Error("Este navegador no permite enrutar Web Audio a una salida específica. Selecciona AUX/interfaz como salida predeterminada del sistema.");
+    }
+    selectedOutputDeviceId = deviceId;
+    if (audioContext && supportsSinkSelection) await audioContext.setSinkId(deviceId);
+    const outputName = label || (deviceId ? "dispositivo seleccionado" : "salida predeterminada");
+    setStatus("outputStatus", "Salida estéreo L/R: " + outputName + ".", "ok");
+  }
+
   function makeRoomCode() {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     const bytes = new Uint8Array(8);
@@ -199,6 +301,7 @@
       hostSendStream.addTrack(track);
       return destination;
     });
+    createHostOutputGraph(splitter);
   }
 
   function sendMixTo(peerId) {
@@ -238,6 +341,11 @@
         throw new Error("El navegador recibió " + actualChannels + " canal(es). Se necesitan 4 canales USB independientes; revisa el controlador y el modo multicanal de la interfaz.");
       }
       createTransmitStream(hostInputStream, actualChannels);
+      if (selectedOutputDeviceId && typeof hostInputContext.setSinkId === "function") {
+        await hostInputContext.setSinkId(selectedOutputDeviceId);
+      }
+      if (hostInputContext.state !== "running") await hostInputContext.resume();
+      startMeter();
       inputTrack.addEventListener("ended", () => setStatus("hostStatus", "La interfaz dejó de enviar audio. Revisa el cable y el dispositivo.", "bad"), { once: true });
       const code = makeRoomCode();
       hostPeer = new Peer(roomPrefix + code);
@@ -303,6 +411,7 @@
   }
 
   function stopHost() {
+    if (activeRole === "host") stopClick();
     stopTalkback();
     if (hostPeer) hostPeer.destroy();
     hostPeer = null;
@@ -315,6 +424,13 @@
     hostInputContext = null;
     hostSendStream = null;
     hostDestinations = [];
+    hostChannelNodes = {};
+    hostOutputMaster = null;
+    hostOutputLimiter = null;
+    hostOutputClipper = null;
+    hostAnalyser = null;
+    if (meterFrame !== null) cancelAnimationFrame(meterFrame);
+    meterFrame = null;
     $("roomInfo").classList.add("hidden");
     $("stopHost").disabled = true;
     $("startHost").disabled = false;
@@ -355,6 +471,10 @@
 
   function disconnectMusician() {
     stopClick();
+    if (meterFrame !== null) cancelAnimationFrame(meterFrame);
+    meterFrame = null;
+    $("outputMeter").style.width = "0%";
+    $("outputMeter").parentElement.setAttribute("aria-valuenow", "0");
     receiverCalls.forEach(call => {
       if (typeof call.close === "function") call.close();
       else call.disconnect();
@@ -420,16 +540,18 @@
   }
 
   function scheduleClick() {
-    if (!context || context.state !== "running") return;
+    const audioContext = getActiveAudioContext();
+    const outputMaster = getActiveMaster();
+    if (!audioContext || !outputMaster || audioContext.state !== "running") return;
     const beatLength = 60 / Math.min(240, Math.max(40, Number($("bpm").value) || 90));
-    while (nextBeat < context.currentTime + 0.12) {
-      const oscillator = context.createOscillator();
-      const gain = context.createGain();
-      const time = Math.max(nextBeat, context.currentTime);
+    while (nextBeat < audioContext.currentTime + 0.12) {
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      const time = Math.max(nextBeat, audioContext.currentTime);
       oscillator.frequency.value = beatCount % 4 === 0 ? 1320 : 980;
       gain.gain.setValueAtTime(Number($("clickVolume").value) / 250, time);
       gain.gain.exponentialRampToValueAtTime(0.001, time + 0.055);
-      oscillator.connect(gain).connect(master);
+      oscillator.connect(gain).connect(outputMaster);
       oscillator.start(time);
       oscillator.stop(time + 0.06);
       nextBeat = time + beatLength;
@@ -438,8 +560,8 @@
   }
 
   async function startClick() {
-    await resumeAudio();
-    nextBeat = context.currentTime;
+    await resumeActiveAudio();
+    nextBeat = getActiveAudioContext().currentTime;
     beatCount = 0;
     scheduleClick();
     clickTimer = window.setInterval(scheduleClick, 25);
@@ -448,15 +570,17 @@
   }
 
   function testOutput() {
-    resumeAudio().then(() => {
+    resumeActiveAudio().then(() => {
+      const audioContext = getActiveAudioContext();
+      const nodes = getActiveChannelNodes();
       channelSpecs.forEach((channel, index) => {
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
         oscillator.frequency.value = [440, 330, 220, 165][index];
         gain.gain.value = 0.08;
-        oscillator.connect(gain).connect(channelNodes[channel.id].gain);
+        oscillator.connect(gain).connect(nodes[channel.id].gain);
         oscillator.start();
-        oscillator.stop(context.currentTime + 0.3 + index * 0.3);
+        oscillator.stop(audioContext.currentTime + 0.3 + index * 0.3);
         window.setTimeout(() => {
           oscillator.disconnect();
           gain.disconnect();
@@ -464,6 +588,56 @@
       });
       setStatus("audioStatus", "Prueba de salida: escucha cuatro tonos breves.", "ok");
     }).catch(error => setStatus("audioStatus", "No se pudo probar la salida: " + error.message, "bad"));
+  }
+
+  async function chooseOutput() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.selectAudioOutput !== "function") {
+      setStatus("outputStatus", "Elige una salida del menú. Si no aparece AUX/interfaz, configúrala como salida predeterminada del dispositivo; la mezcla ya sale en estéreo L/R.", "");
+      return;
+    }
+    try {
+      const device = await navigator.mediaDevices.selectAudioOutput();
+      const select = $("outputDevice");
+      if (![...select.options].some(option => option.value === device.deviceId)) {
+        const option = document.createElement("option");
+        option.value = device.deviceId;
+        option.textContent = device.label || "Salida seleccionada";
+        select.appendChild(option);
+      }
+      select.value = device.deviceId;
+      await applyOutputDevice(device.deviceId, device.label);
+    } catch (error) {
+      setStatus("outputStatus", "No se pudo cambiar la salida: " + error.message + ". La salida predeterminada del sistema sigue disponible.", "bad");
+    }
+  }
+
+  function testStereoOutput() {
+    if (outputMuted) {
+      setStatus("outputStatus", "Activa la mezcla para probar los canales L/R.", "bad");
+      return;
+    }
+    resumeActiveAudio().then(() => {
+      const audioContext = getActiveAudioContext();
+      const outputMaster = getActiveMaster();
+      const start = audioContext.currentTime + 0.05;
+      [
+        { label: "L (izquierdo)", frequency: 440, pan: -1, time: start },
+        { label: "R (derecho)", frequency: 660, pan: 1, time: start + 0.65 }
+      ].forEach(tone => {
+        const oscillator = audioContext.createOscillator();
+        const gain = audioContext.createGain();
+        const pan = audioContext.createStereoPanner();
+        oscillator.frequency.value = tone.frequency;
+        pan.pan.value = tone.pan;
+        gain.gain.setValueAtTime(0.055, tone.time);
+        gain.gain.setValueAtTime(0.055, tone.time + 0.25);
+        gain.gain.linearRampToValueAtTime(0, tone.time + 0.3);
+        oscillator.connect(gain).connect(pan).connect(outputMaster);
+        oscillator.start(tone.time);
+        oscillator.stop(tone.time + 0.31);
+      });
+      setStatus("outputStatus", "Prueba en curso: primero L (izquierdo), después R (derecho).", "ok");
+    }).catch(error => setStatus("outputStatus", "No se pudo probar L/R: " + error.message, "bad"));
   }
 
   function readScene() {
@@ -553,18 +727,24 @@
   }
 
   function showMusicianMode() {
+    activeRole = "musician";
     $("rolePanel").classList.add("hidden");
     $("musicianPanel").classList.remove("hidden");
     $("monitorPanel").classList.remove("hidden");
     $("metronomePanel").classList.remove("hidden");
     $("scenesPanel").classList.remove("hidden");
     resumeAudio().catch(error => setStatus("audioStatus", "Audio listo al conectar: " + error.message));
+    enumerateOutputs().catch(error => setStatus("outputStatus", "No se pudieron buscar salidas: " + error.message, "bad"));
   }
 
   function showHostMode() {
+    activeRole = "host";
     $("rolePanel").classList.add("hidden");
     $("hostPanel").classList.remove("hidden");
-    enumerateInputs().catch(error => setStatus("hostStatus", "No se pudieron buscar dispositivos: " + error.message, "bad"));
+    $("monitorPanel").classList.remove("hidden");
+    $("metronomePanel").classList.remove("hidden");
+    $("scenesPanel").classList.remove("hidden");
+    enumerateInputs().then(enumerateOutputs).catch(error => setStatus("hostStatus", "No se pudieron buscar dispositivos: " + error.message, "bad"));
   }
 
   function backToRoles() {
@@ -576,6 +756,7 @@
     $("metronomePanel").classList.add("hidden");
     $("scenesPanel").classList.add("hidden");
     $("rolePanel").classList.remove("hidden");
+    activeRole = null;
   }
 
   buildChannelControls();
@@ -601,6 +782,15 @@
     } catch (error) {
       setStatus("listenerStatus", "No se pudo copiar; comparte el código manualmente: " + $("roomCode").textContent, "bad");
     }
+  });
+  $("refreshOutputs").addEventListener("click", () => {
+    enumerateOutputs().catch(error => setStatus("outputStatus", "No se pudieron buscar salidas: " + error.message, "bad"));
+  });
+  $("outputDevice").addEventListener("change", event => {
+    const option = event.currentTarget.selectedOptions[0];
+    applyOutputDevice(event.currentTarget.value, option ? option.textContent : "").catch(error => {
+      setStatus("outputStatus", "No se pudo cambiar la salida: " + error.message, "bad");
+    });
   });
   $("talkbackToggle").addEventListener("click", () => {
     if (talkbackStream) {
@@ -631,6 +821,8 @@
     applyMix();
   });
   $("testOutput").addEventListener("click", testOutput);
+  $("chooseOutput").addEventListener("click", chooseOutput);
+  $("testStereoOutput").addEventListener("click", testStereoOutput);
   $("clickToggle").addEventListener("click", () => {
     if (clickTimer !== null) {
       stopClick();

@@ -42,6 +42,8 @@
     .meter span{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--green),var(--yellow),var(--red));transition:width .08s linear}
     .scene-list{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
     .scene-list button{white-space:nowrap}
+    .stereo-route{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}
+    .stereo-route h3{margin:0 0 6px;font-size:.95rem}
     .notice{font-size:.78rem;line-height:1.5;margin:10px 2px}
     .room-code{font-size:1.5rem;font-weight:900;letter-spacing:.2em;color:var(--accent)}
     .device-name{overflow-wrap:anywhere}
@@ -117,11 +119,24 @@
       </div>
       <div id="channels" class="channels" style="margin-top:10px"></div>
       <div class="actions" style="margin-top:10px">
-        <button id="testOutput">Probar audífonos</button>
+        <button id="testOutput">Probar canales</button>
         <button id="muteOutput" aria-pressed="false">Silenciar mezcla</button>
       </div>
       <p id="audioStatus" class="status" aria-live="polite">Esperando conexión con la sala.</p>
       <p id="talkbackStatus" class="status" aria-live="polite"></p>
+      <div class="stereo-route">
+        <h3>Salida analógica AUX · estéreo L / R</h3>
+        <p class="muted notice">Desde la laptop usa un cable 3.5 mm estéreo TRS a dos conectores (2 RCA o 2 TS 6.35 mm): blanco = L (izquierdo), rojo = R (derecho). Conéctalos a dos entradas LINE; no unas L y R en una sola entrada mono. También puedes usar las salidas 1/2 de la interfaz.</p>
+        <label class="field" for="outputDevice">Salida del dispositivo
+          <select id="outputDevice"><option value="">Predeterminada del sistema (AUX L/R)</option></select>
+        </label>
+        <div class="actions">
+          <button id="refreshOutputs">Buscar salidas</button>
+          <button id="chooseOutput">Elegir salida de audio</button>
+          <button id="testStereoOutput" class="primary">Probar L / R</button>
+        </div>
+        <p id="outputStatus" class="status" aria-live="polite">La mezcla sale en estéreo por la salida predeterminada del dispositivo.</p>
+      </div>
     </section>
 
     <section id="metronomePanel" class="panel hidden">
@@ -152,6 +167,6 @@
     <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga cuatro canales separados al navegador. Los canales se transmiten por Internet mediante PeerJS; para la primera prueba, conecta todos los dispositivos a la misma red Wi‑Fi. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. El talkback solo se envía a los dispositivos conectados a esta app; no conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script src="./app.js?v=pro-1"></script>
+  <script src="./app.js?v=pro-4"></script>
 </body>
 </html>
