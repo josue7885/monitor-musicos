@@ -5,13 +5,77 @@
   const defaultChannelNames = ["Voz", "Guitarra", "Bajo", "Batería"];
   const maxChannels = 20;
   const channelIds = ["voice", "guitar", "bass", "drums"];
-  const makeChannelSpecs = (count, names) => Array.from({ length: count }, (_, index) => ({
-    id: channelIds[index] || "channel-" + (index + 1),
-    name: names && names[index] ? String(names[index]).slice(0, 40) : defaultChannelNames[index] || "Canal " + (index + 1)
-  }));
-  let channelSpecs = makeChannelSpecs(4);
+  const makeChannelSpecs = (count, names, ids) => {
+    const safeIds = Array.isArray(ids) && ids.length === count &&
+      ids.every(isValidChannelId) && new Set(ids).size === count ? ids : null;
+    return Array.from({ length: count }, (_, index) => ({
+      id: safeIds ? safeIds[index] : channelIds[index] || "channel-" + (index + 1),
+      name: names && typeof names[index] === "string" && names[index].trim()
+        ? names[index].trim().slice(0, 40)
+        : defaultChannelNames[index] || "Canal " + (index + 1),
+      inputIndex: index
+    }));
+  };
+  const channelLayoutKey = "livevoz-monitor-channel-layout";
   const storageKey = "livevoz-monitor-scenes";
+  const profileStorageKey = "livevoz-monitor-profiles";
   const roomPrefix = "livevoz-monitor-";
+  const musicianGroups = {
+    voices: "Voces",
+    rhythm: "Ritmo",
+    strings: "Cuerdas",
+    other: "Otros"
+  };
+  const isValidChannelId = id => channelIds.includes(id) || /^channel-(?:[5-9]|1[0-9]|20)$/.test(id);
+  function loadChannelLayout() {
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(channelLayoutKey) || "{}");
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) saved = {};
+    } catch (error) {
+      setStatus("channelCountStatus", "No se pudo leer el orden guardado: " + error.message, "bad");
+    }
+    const count = Number.isInteger(saved.count) && saved.count >= 1 && saved.count <= maxChannels ? saved.count : 4;
+    const specs = makeChannelSpecs(count);
+    specs.forEach(channel => {
+      const name = saved.names && saved.names[channel.id];
+      if (typeof name === "string" && name.trim()) channel.name = name.trim().slice(0, 40);
+    });
+    if (!Array.isArray(saved.order)) return specs;
+    const byId = new Map(specs.map(channel => [channel.id, channel]));
+    const ordered = [];
+    saved.order.forEach(id => {
+      if (byId.has(id)) {
+        ordered.push(byId.get(id));
+        byId.delete(id);
+      }
+    });
+    return ordered.concat(Array.from(byId.values()));
+  }
+  function loadProfiles() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(profileStorageKey) || "[]");
+      if (Array.isArray(saved)) {
+        const valid = saved.slice(0, 20).filter(profile =>
+          profile && typeof profile.id === "string" && typeof profile.name === "string" &&
+          Object.prototype.hasOwnProperty.call(musicianGroups, profile.group)
+        ).map(profile => ({
+          id: profile.id.slice(0, 80),
+          name: profile.name.trim().slice(0, 40) || "Músico",
+          group: profile.group,
+          mix: profile.mix && typeof profile.mix === "object" ? profile.mix : null
+        }));
+        if (valid.length) return valid;
+      }
+    } catch (error) {
+      setStatus("profileStatus", "No se pudieron leer los perfiles: " + error.message, "bad");
+    }
+    return [{ id: "default", name: "Mi perfil", group: "other", mix: null }];
+  }
+  let channelSpecs = loadChannelLayout();
+  let profiles = loadProfiles();
+  let activeProfileId = profiles[0].id;
+  let profileSaved = true;
   let activeRole = null;
   let selectedOutputDeviceId = "";
   let context = null;
@@ -30,6 +94,10 @@
   let talkbackGain = null;
   let hostPeer = null;
   let receiverPeer = null;
+  let roomConnection = null;
+  let roomReconnectTimer = null;
+  let roomReconnectAttempt = 0;
+  let manualDisconnect = false;
   let hostInputStream = null;
   let hostInputContext = null;
   let hostSplitter = null;
@@ -37,15 +105,24 @@
   let hostDestinations = [];
   let talkbackStream = null;
   let talkbackCalls = [];
+  let talkbackPressed = false;
+  let talkbackActiveGroup = "all";
   let hostConnections = new Map();
+  let musicianProfiles = new Map();
+  let hostMixCalls = new Map();
+  let activeMixCall = null;
   let receiverCalls = [];
   let moreMe = false;
   let outputMuted = false;
   let clickTimer = null;
+  let countInTimer = null;
   let nextBeat = 0;
   let beatCount = 0;
   let meterFrame = null;
-  let scenes = loadScenes();
+  let connectionMonitorTimer = null;
+  let activeSceneName = "";
+  const connectionCounters = new WeakMap();
+  let scenes = loadScenes(activeProfileId);
 
   function setStatus(id, text, kind) {
     const element = $(id);
@@ -53,10 +130,24 @@
     element.className = "status" + (kind ? " " + kind : "");
   }
 
-  function loadScenes() {
+  function sceneStorageKey(profileId) {
+    return storageKey + ":" + encodeURIComponent(profileId || "default");
+  }
+
+  function loadScenes(profileId) {
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || "{}");
-      if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
+      const key = sceneStorageKey(profileId);
+      let raw = localStorage.getItem(key);
+      if (!raw && profileId === "default") {
+        raw = localStorage.getItem(storageKey);
+        if (raw) localStorage.setItem(key, raw);
+      }
+      const saved = JSON.parse(raw || "{}");
+      if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+        const scenesForProfile = Object.create(null);
+        Object.keys(saved).forEach(name => { scenesForProfile[name] = saved[name]; });
+        return scenesForProfile;
+      }
       setStatus("sceneStatus", "No se pudieron cargar las escenas guardadas.", "bad");
     } catch (error) {
       setStatus("sceneStatus", "Error al leer escenas: " + error.message, "bad");
@@ -74,6 +165,7 @@
       const article = document.createElement("article");
       article.className = "channel";
       const heading = document.createElement("h3");
+      heading.dataset.channelId = channel.id;
       heading.textContent = channel.name;
       const volumeLabel = document.createElement("label");
       volumeLabel.htmlFor = channel.id + "Volume";
@@ -115,9 +207,10 @@
     instrumentSelect.value = channelSpecs.some(channel => channel.id === previousInstrument)
       ? previousInstrument
       : channelSpecs[0].id;
+    renderHostChannelNames();
   }
 
-  function configureChannelCount(count, names) {
+  function configureChannelCount(count, names, ids, remoteOrder) {
     if (!Number.isInteger(count) || count < 1 || count > maxChannels) {
       throw new Error("La cantidad de canales debe estar entre 1 y 20.");
     }
@@ -136,7 +229,23 @@
       node.gain.disconnect();
       node.pan.disconnect();
     });
-    channelSpecs = makeChannelSpecs(count, names);
+    if (remoteOrder) {
+      channelSpecs = makeChannelSpecs(count, names, ids);
+    } else {
+      const kept = channelSpecs.filter(channel => channel.inputIndex < count);
+      const byInput = new Map(kept.map(channel => [channel.inputIndex, channel]));
+      const added = [];
+      for (let inputIndex = 0; inputIndex < count; inputIndex += 1) {
+        if (byInput.has(inputIndex)) continue;
+        const channel = makeChannelSpecs(inputIndex + 1)[inputIndex];
+        added.push(channel);
+        byInput.set(inputIndex, channel);
+      }
+      channelSpecs = kept.concat(added);
+      if (names) channelSpecs.forEach((channel, index) => {
+        if (names[index]) channel.name = String(names[index]).trim().slice(0, 40);
+      });
+    }
     buildChannelControls();
     channelSpecs.forEach(channel => {
       const saved = savedControls.get(channel.id);
@@ -150,6 +259,103 @@
     if (hostOutputMaster && hostSplitter) buildHostChannelNodes();
     applyMix();
     if (incomingMixTracks.length >= count) routeIncomingMix(incomingMixTracks);
+    renderHostChannelNames();
+    if (!remoteOrder) persistChannelLayout();
+  }
+
+  function persistChannelLayout() {
+    try {
+      const names = {};
+      channelSpecs.forEach(channel => { names[channel.id] = channel.name; });
+      localStorage.setItem(channelLayoutKey, JSON.stringify({
+        count: channelSpecs.length,
+        order: channelSpecs.map(channel => channel.id),
+        names: names
+      }));
+    } catch (error) {
+      setStatus("channelCountStatus", "No se pudo guardar el orden de canales: " + error.message, "bad");
+    }
+  }
+
+  function renderHostChannelNames() {
+    const container = $("channelNameFields");
+    if (!container) return;
+    container.replaceChildren();
+    channelSpecs.forEach((channel, index) => {
+      const row = document.createElement("div");
+      row.className = "channel-name-row";
+      const label = document.createElement("label");
+      label.className = "field";
+      label.htmlFor = "channelName-" + channel.id;
+      label.textContent = "Entrada " + (channel.inputIndex + 1);
+      const input = document.createElement("input");
+      input.id = "channelName-" + channel.id;
+      input.maxLength = 40;
+      input.value = channel.name;
+      input.disabled = Boolean(hostInputStream);
+      input.addEventListener("change", () => renameChannel(channel.id, input.value));
+      label.appendChild(input);
+      const actions = document.createElement("div");
+      actions.className = "channel-order";
+      const up = document.createElement("button");
+      up.type = "button";
+      up.textContent = "↑";
+      up.setAttribute("aria-label", "Mover " + channel.name + " hacia arriba");
+      up.disabled = index === 0 || Boolean(hostInputStream);
+      up.addEventListener("click", () => moveChannel(channel.id, -1));
+      const down = document.createElement("button");
+      down.type = "button";
+      down.textContent = "↓";
+      down.setAttribute("aria-label", "Mover " + channel.name + " hacia abajo");
+      down.disabled = index === channelSpecs.length - 1 || Boolean(hostInputStream);
+      down.addEventListener("click", () => moveChannel(channel.id, 1));
+      actions.append(up, down);
+      row.append(label, actions);
+      container.appendChild(row);
+    });
+  }
+
+  function renameChannel(id, value) {
+    const channel = channelSpecs.find(item => item.id === id);
+    if (!channel) return;
+    const name = value.trim().slice(0, 40) || defaultChannelNames[channel.inputIndex] || "Canal " + (channel.inputIndex + 1);
+    channel.name = name;
+    const input = $("channelName-" + id);
+    if (input) input.value = name;
+    const heading = document.querySelector('[data-channel-id="' + id + '"]');
+    if (heading) heading.textContent = name;
+    const option = $("myInstrument").querySelector('option[value="' + id + '"]');
+    if (option) option.textContent = name;
+    persistChannelLayout();
+  }
+
+  function moveChannel(id, direction) {
+    const index = channelSpecs.findIndex(channel => channel.id === id);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= channelSpecs.length || hostInputStream) return;
+    const values = new Map(channelSpecs.map(channel => [channel.id, {
+      volume: $(channel.id + "Volume").value,
+      pan: $(channel.id + "Pan").value
+    }]));
+    [channelSpecs[index], channelSpecs[target]] = [channelSpecs[target], channelSpecs[index]];
+    buildChannelControls();
+    channelSpecs.forEach(channel => {
+      const saved = values.get(channel.id);
+      $(channel.id + "Volume").value = saved.volume;
+      $(channel.id + "Pan").value = saved.pan;
+    });
+    Object.values(channelNodes).forEach(node => {
+      node.gain.disconnect();
+      node.pan.disconnect();
+    });
+    channelSources.forEach(source => source.disconnect());
+    channelNodes = {};
+    channelSources = [];
+    if (context && master) buildReceiverChannelNodes();
+    if (incomingMixTracks.length >= channelSpecs.length) routeIncomingMix(incomingMixTracks);
+    applyMix();
+    persistChannelLayout();
+    renderHostChannelNames();
   }
 
   function buildReceiverChannelNodes() {
@@ -166,7 +372,7 @@
     channelSpecs.forEach((channel, index) => {
       const gain = hostInputContext.createGain();
       const pan = hostInputContext.createStereoPanner();
-      hostSplitter.connect(gain, index, 0);
+      hostSplitter.connect(gain, channel.inputIndex, 0);
       gain.connect(pan).connect(hostOutputMaster);
       hostChannelNodes[channel.id] = { gain: gain, pan: pan };
     });
@@ -389,7 +595,7 @@
       const destination = hostInputContext.createMediaStreamDestination();
       destination.channelCount = 1;
       destination.channelCountMode = "explicit";
-      splitter.connect(destination, index, 0);
+      splitter.connect(destination, channel.inputIndex, 0);
       const track = destination.stream.getAudioTracks()[0];
       track.contentHint = "music";
       hostSendStream.addTrack(track);
@@ -403,21 +609,149 @@
       metadata: {
         type: "mix",
         channels: channelSpecs.length,
-        channelNames: channelSpecs.map(channel => channel.name)
+        channelNames: channelSpecs.map(channel => channel.name),
+        channelIds: channelSpecs.map(channel => channel.id)
       }
     });
     if (!call) {
       setStatus("hostStatus", "No se pudo abrir el audio hacia un músico.", "bad");
       return;
     }
+    hostMixCalls.set(peerId, call);
+    startConnectionMonitor();
     call.on("error", error => setStatus("hostStatus", "Error al transmitir audio: " + error.message, "bad"));
-    call.on("close", updateListenerCount);
+    call.on("close", () => {
+      if (hostMixCalls.get(peerId) === call) hostMixCalls.delete(peerId);
+      updateListenerCount();
+      updateConnectionHealth();
+    });
+  }
+
+  function renderMusicianRoster() {
+    const roster = $("musicianRoster");
+    roster.replaceChildren();
+    hostConnections.forEach((connection, peerId) => {
+      const profile = musicianProfiles.get(peerId);
+      const item = document.createElement("li");
+      item.textContent = profile
+        ? profile.name + " · " + musicianGroups[profile.group]
+        : "Músico conectado · esperando perfil";
+      roster.appendChild(item);
+    });
+  }
+
+  function receiveMusicianProfile(peerId, message) {
+    if (!message || message.type !== "profile") return;
+    const name = typeof message.name === "string" ? message.name.trim().slice(0, 40) : "";
+    const group = Object.prototype.hasOwnProperty.call(musicianGroups, message.group) ? message.group : "other";
+    musicianProfiles.set(peerId, {
+      name: name || "Músico",
+      group: group,
+      instrument: isValidChannelId(message.instrument) ? message.instrument : ""
+    });
+    renderMusicianRoster();
   }
 
   function updateListenerCount() {
     const count = hostConnections.size;
     setStatus("listenerStatus", count + (count === 1 ? " músico conectado." : " músicos conectados."), count ? "ok" : "");
-    $("talkbackToggle").disabled = count === 0 && !talkbackStream;
+    $("talkbackPtt").disabled = count === 0 && !talkbackPressed;
+    renderMusicianRoster();
+    if (!hostMixCalls.size) {
+      setStatus("hostConnectionHealth", count ? "Conexión: músicos conectados; midiendo audio…" : "Conexión: esperando músicos.", "");
+      if (!count) stopConnectionMonitor();
+    }
+  }
+
+  function sendMusicianProfile() {
+    if (!roomConnection || !roomConnection.open) return;
+    try {
+      roomConnection.send({
+        type: "profile",
+        name: $("profileName").value.trim().slice(0, 40) || "Músico",
+        group: $("profileGroup").value,
+        instrument: $("myInstrument").value
+      });
+    } catch (error) {
+      setStatus("profileStatus", "No se pudo enviar el perfil al director: " + error.message, "bad");
+    }
+  }
+
+  function connectionCalls() {
+    if (activeRole === "host") return Array.from(hostMixCalls.values());
+    return activeMixCall ? [activeMixCall] : [];
+  }
+
+  async function updateConnectionHealth() {
+    const elementId = activeRole === "host" ? "hostConnectionHealth" : "musicianConnectionHealth";
+    const calls = connectionCalls();
+    if (!calls.length) {
+      const text = activeRole === "host" ? "Conexión: esperando músicos." : "Conexión: sala conectada; esperando audio.";
+      setStatus(elementId, text, "");
+      return;
+    }
+    const reports = await Promise.all(calls.map(async call => {
+      const peerConnection = call.peerConnection;
+      if (!peerConnection || typeof peerConnection.getStats !== "function") return { unavailable: true };
+      try {
+        const stats = await peerConnection.getStats();
+        const rows = Array.from(stats.values());
+        const pairs = rows.filter(item => item.type === "candidate-pair" && item.state === "succeeded");
+        const selectedPair = pairs.find(item => item.selected || item.nominated) || pairs[0];
+        const rtt = selectedPair && Number.isFinite(selectedPair.currentRoundTripTime)
+          ? selectedPair.currentRoundTripTime * 1000
+          : null;
+        const audioRows = rows.filter(item =>
+          (item.type === "inbound-rtp" || item.type === "remote-inbound-rtp") &&
+          (item.kind === "audio" || item.mediaType === "audio")
+        );
+        const packetsReceived = audioRows.reduce((total, item) => total + (item.packetsReceived || 0), 0);
+        const packetsLost = audioRows.reduce((total, item) => total + (item.packetsLost || 0), 0);
+        const previous = connectionCounters.get(peerConnection);
+        connectionCounters.set(peerConnection, { packetsReceived: packetsReceived, packetsLost: packetsLost });
+        const packetTotal = previous
+          ? Math.max(0, packetsReceived - previous.packetsReceived) + Math.max(0, packetsLost - previous.packetsLost)
+          : 0;
+        const lost = previous ? Math.max(0, packetsLost - previous.packetsLost) : 0;
+        return { rtt: rtt, loss: packetTotal ? lost / packetTotal * 100 : null };
+      } catch (error) {
+        return { error: error.message };
+      }
+    }));
+    const available = reports.filter(item => !item.unavailable && !item.error);
+    if (!available.length) {
+      const failure = reports.find(item => item.error);
+      setStatus(elementId, failure
+        ? "Conexión activa; no se pudieron leer métricas WebRTC: " + failure.error
+        : "Conexión activa; este navegador no expone métricas WebRTC.", failure ? "bad" : "");
+      return;
+    }
+    const rtts = available.map(item => item.rtt).filter(value => value !== null);
+    const losses = available.map(item => item.loss).filter(value => value !== null);
+    const worstRtt = rtts.length ? Math.max.apply(null, rtts) : null;
+    const worstLoss = losses.length ? Math.max.apply(null, losses) : null;
+    if (worstRtt === null && worstLoss === null) {
+      setStatus(elementId, "Conexión activa; reuniendo métricas de latencia y pérdida.", "");
+      return;
+    }
+    const poor = (worstRtt !== null && worstRtt >= 250) || (worstLoss !== null && worstLoss >= 5);
+    const fair = (worstRtt !== null && worstRtt >= 120) || (worstLoss !== null && worstLoss >= 2);
+    const quality = poor ? "Inestable" : fair ? "Regular" : "Buena";
+    const details = [];
+    if (worstRtt !== null) details.push("latencia " + Math.round(worstRtt) + " ms");
+    if (worstLoss !== null) details.push("pérdida " + worstLoss.toFixed(1) + "%");
+    setStatus(elementId, "Conexión: " + quality + (details.length ? " · " + details.join(" · ") : " · midiendo paquetes"), poor ? "bad" : fair ? "" : "ok");
+  }
+
+  function startConnectionMonitor() {
+    if (connectionMonitorTimer !== null) return;
+    updateConnectionHealth();
+    connectionMonitorTimer = window.setInterval(updateConnectionHealth, 3000);
+  }
+
+  function stopConnectionMonitor() {
+    if (connectionMonitorTimer !== null) window.clearInterval(connectionMonitorTimer);
+    connectionMonitorTimer = null;
   }
 
   async function startHost() {
@@ -447,6 +781,7 @@
       }
       createTransmitStream(hostInputStream, requestedChannels);
       $("channelCount").disabled = true;
+      renderHostChannelNames();
       if (selectedOutputDeviceId && typeof hostInputContext.setSinkId === "function") {
         await hostInputContext.setSinkId(selectedOutputDeviceId);
       }
@@ -464,13 +799,21 @@
       });
       hostPeer.on("connection", connection => {
         hostConnections.set(connection.peer, connection);
+        connection.on("data", data => {
+          if (data && data.type === "profile") receiveMusicianProfile(connection.peer, data);
+          else if (data && data.type === "request-mix" && connection.open &&
+            hostConnections.get(connection.peer) === connection) sendMixTo(connection.peer);
+        });
         connection.on("open", () => {
           sendMixTo(connection.peer);
           if (talkbackStream) sendTalkbackTo(connection.peer);
           updateListenerCount();
         });
         connection.on("close", () => {
-          hostConnections.delete(connection.peer);
+          if (hostConnections.get(connection.peer) === connection) {
+            hostConnections.delete(connection.peer);
+            musicianProfiles.delete(connection.peer);
+          }
           updateListenerCount();
         });
         connection.on("error", error => setStatus("hostStatus", "Conexión de músico: " + error.message, "bad"));
@@ -479,7 +822,16 @@
         setStatus("hostStatus", "Error de sala: " + (error.type || error.message), "bad");
         if (!hostPeer.open) $("startHost").disabled = false;
       });
-      hostPeer.on("disconnected", () => setStatus("hostStatus", "Se perdió la señalización. Comprueba Internet.", "bad"));
+      hostPeer.on("disconnected", () => {
+        setStatus("hostStatus", "Se perdió la señalización; intentando restablecerla…", "bad");
+        if (typeof hostPeer.reconnect === "function") {
+          try {
+            hostPeer.reconnect();
+          } catch (error) {
+            setStatus("hostStatus", "No se pudo restablecer la señalización: " + error.message, "bad");
+          }
+        }
+      });
       setStatus("hostStatus", "Abriendo sala segura de conexión…");
     } catch (error) {
       stopHost();
@@ -490,30 +842,47 @@
 
   function sendTalkbackTo(peerId) {
     if (!talkbackStream || !hostPeer) return;
+    const profile = musicianProfiles.get(peerId);
+    if (talkbackActiveGroup !== "all" && (!profile || profile.group !== talkbackActiveGroup)) return;
     const call = hostPeer.call(peerId, talkbackStream, { metadata: { type: "talkback" } });
     if (call) talkbackCalls.push(call);
   }
 
   async function startTalkback() {
-    if (!hostConnections.size) throw new Error("Primero conecta al menos un músico.");
+    if (!talkbackPressed) return;
+    const target = $("talkbackTarget").value;
+    const recipients = Array.from(hostConnections.entries()).filter(([peerId, connection]) => {
+      const profile = musicianProfiles.get(peerId);
+      return connection.open && (target === "all" || profile && profile.group === target);
+    });
+    if (!recipients.length) throw new Error(target === "all"
+      ? "Primero conecta un músico."
+      : "No hay músicos conectados en el grupo " + musicianGroups[target] + ".");
     const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     if ($("talkbackDevice").value) audio.deviceId = { exact: $("talkbackDevice").value };
-    talkbackStream = await navigator.mediaDevices.getUserMedia({ audio: audio });
-    hostConnections.forEach((connection, peerId) => {
-      if (connection.open) sendTalkbackTo(peerId);
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audio });
+    if (!talkbackPressed) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    talkbackActiveGroup = target;
+    talkbackStream = stream;
+    recipients.forEach(([peerId]) => {
+      sendTalkbackTo(peerId);
     });
-    $("talkbackToggle").setAttribute("aria-pressed", "true");
-    $("talkbackToggle").textContent = "Detener talkback";
-    setStatus("hostStatus", "Talkback activo: tu voz se envía solo a los músicos conectados.", "ok");
+    $("talkbackPtt").setAttribute("aria-pressed", "true");
+    $("talkbackPtt").textContent = "Hablando a " + (target === "all" ? "todos" : musicianGroups[target]) + " · suelta para terminar";
+    setStatus("hostStatus", "Talkback en vivo para " + (target === "all" ? "todos los músicos" : musicianGroups[target]) + ".", "ok");
   }
 
   function stopTalkback() {
+    talkbackPressed = false;
     talkbackCalls.forEach(call => call.close());
     talkbackCalls = [];
     if (talkbackStream) talkbackStream.getTracks().forEach(track => track.stop());
     talkbackStream = null;
-    $("talkbackToggle").setAttribute("aria-pressed", "false");
-    $("talkbackToggle").textContent = "Iniciar talkback";
+    $("talkbackPtt").setAttribute("aria-pressed", "false");
+    $("talkbackPtt").textContent = "Presiona y mantén para hablar";
   }
 
   function stopHost() {
@@ -522,6 +891,9 @@
     if (hostPeer) hostPeer.destroy();
     hostPeer = null;
     hostConnections.clear();
+    musicianProfiles.clear();
+    hostMixCalls.clear();
+    stopConnectionMonitor();
     if (hostInputStream) hostInputStream.getTracks().forEach(track => track.stop());
     if (hostSendStream) hostSendStream.getTracks().forEach(track => track.stop());
     hostDestinations.forEach(destination => destination.disconnect());
@@ -542,6 +914,7 @@
     $("stopHost").disabled = true;
     $("startHost").disabled = false;
     $("channelCount").disabled = false;
+    renderHostChannelNames();
     setStatus("hostStatus", "Sala detenida.");
     setStatus("listenerStatus", "");
     updateListenerCount();
@@ -562,8 +935,14 @@
       return;
     }
     const names = Array.isArray(metadata.channelNames) ? metadata.channelNames : null;
-    configureChannelCount(channelCount, names);
+    const ids = Array.isArray(metadata.channelIds) ? metadata.channelIds : null;
+    configureChannelCount(channelCount, names, ids, true);
     routeIncomingMix(tracks.slice(0, channelCount));
+    activeMixCall = call;
+    startConnectionMonitor();
+    const profile = profiles.find(item => item.id === activeProfileId);
+    if (profile && profile.mix) applyScene(profile.mix);
+    if (activeSceneName && scenes[activeSceneName]) applyScene(scenes[activeSceneName]);
     setStatus("musicianStatus", "Audio en vivo conectado: " + channelCount + " canal(es).", "ok");
     setStatus("audioStatus", "Mezcla en vivo · ajusta cada instrumento a tu gusto.", "ok");
     startMeter();
@@ -582,6 +961,13 @@
   }
 
   function disconnectMusician() {
+    manualDisconnect = true;
+    if (roomReconnectTimer !== null) window.clearTimeout(roomReconnectTimer);
+    roomReconnectTimer = null;
+    if (roomConnection) roomConnection.close();
+    roomConnection = null;
+    roomReconnectAttempt = 0;
+    stopConnectionMonitor();
     stopClick();
     if (meterFrame !== null) cancelAnimationFrame(meterFrame);
     meterFrame = null;
@@ -595,6 +981,7 @@
     channelSources.forEach(source => source.disconnect());
     channelSources = [];
     incomingMixTracks = [];
+    activeMixCall = null;
     if (receiverPeer) receiverPeer.destroy();
     receiverPeer = null;
     $("connectMusician").disabled = false;
@@ -602,12 +989,66 @@
     setStatus("musicianStatus", "Desconectado.");
     setStatus("audioStatus", "Esperando conexión con la sala.");
     setStatus("talkbackStatus", "");
+    setStatus("musicianConnectionHealth", "Conexión: desconectada.", "");
+  }
+
+  function scheduleRoomReconnect() {
+    if (manualDisconnect || roomReconnectTimer !== null || !receiverPeer) return;
+    if (navigator.onLine === false) {
+      setStatus("musicianConnectionHealth", "Conexión: sin Internet; esperando reconexión de red.", "bad");
+      return;
+    }
+    roomReconnectAttempt += 1;
+    const delay = Math.min(15000, 1000 * Math.pow(2, Math.min(roomReconnectAttempt - 1, 4)));
+    setStatus("musicianConnectionHealth", "Conexión interrumpida; reintentando en " + Math.ceil(delay / 1000) + " s (intento " + roomReconnectAttempt + ").", "bad");
+    roomReconnectTimer = window.setTimeout(() => {
+      roomReconnectTimer = null;
+      if (roomConnection && roomConnection.open) {
+        roomReconnectAttempt = 0;
+        return;
+      }
+      const previousConnection = roomConnection;
+      roomConnection = null;
+      if (previousConnection) previousConnection.close();
+      openRoomConnection();
+    }, delay);
+  }
+
+  function openRoomConnection() {
+    if (!receiverPeer || manualDisconnect || roomConnection) return;
+    const code = $("joinCode").value.trim().toUpperCase();
+    try {
+      const connection = receiverPeer.connect(roomPrefix + code);
+      roomConnection = connection;
+      connection.on("open", () => {
+        roomReconnectAttempt = 0;
+        setStatus("musicianStatus", "Conectado a la sala " + code + ". Esperando audio…", "ok");
+        setStatus("musicianConnectionHealth", "Conexión: sala conectada; midiendo audio…", "");
+        sendMusicianProfile();
+      });
+      connection.on("error", error => {
+        setStatus("musicianStatus", "No se pudo conectar: " + error.message, "bad");
+        scheduleRoomReconnect();
+      });
+      connection.on("close", () => {
+        if (roomConnection !== connection) return;
+        roomConnection = null;
+        if (!manualDisconnect) scheduleRoomReconnect();
+      });
+    } catch (error) {
+      setStatus("musicianStatus", "No se pudo abrir la conexión: " + error.message, "bad");
+      roomConnection = null;
+      scheduleRoomReconnect();
+    }
   }
 
   async function connectMusician() {
     if (!window.Peer) throw new Error("No se pudo cargar el servicio de conexión. Revisa Internet y recarga.");
     const code = $("joinCode").value.trim().toUpperCase();
     if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) throw new Error("Escribe el código de sala de ocho caracteres.");
+    if (receiverPeer) disconnectMusician();
+    manualDisconnect = false;
+    roomReconnectAttempt = 0;
     $("connectMusician").disabled = true;
     await resumeAudio();
     receiverPeer = new Peer();
@@ -621,34 +1062,56 @@
       incoming.on("close", () => {
         if (type === "talkback") setStatus("talkbackStatus", "Talkback detenido.");
         else {
+          if (activeMixCall && activeMixCall !== incoming) return;
+          if (activeMixCall === incoming) {
+            activeMixCall = null;
+            stopConnectionMonitor();
+          }
           channelSources.forEach(source => source.disconnect());
           channelSources = [];
           incomingMixTracks = [];
           setStatus("musicianStatus", "Se cerró la transmisión de la sala.", "bad");
           setStatus("audioStatus", "Esperando conexión con la sala.");
+          updateConnectionHealth();
+          if (!manualDisconnect && roomConnection && roomConnection.open) {
+            roomConnection.send({ type: "request-mix" });
+          }
         }
       });
-      incoming.on("error", error => setStatus("musicianStatus", "Error de audio: " + error.message, "bad"));
+      incoming.on("error", error => {
+        setStatus("musicianStatus", "Error de audio: " + error.message, "bad");
+        if (type !== "talkback" && roomConnection && roomConnection.open) {
+          roomConnection.send({ type: "request-mix" });
+        }
+      });
       receiverCalls.push(incoming);
     });
-    receiverPeer.on("open", () => {
-      const connection = receiverPeer.connect(roomPrefix + code);
-      connection.on("open", () => setStatus("musicianStatus", "Conectado a la sala " + code + ". Esperando audio…", "ok"));
-      connection.on("error", error => setStatus("musicianStatus", "No se pudo conectar: " + error.message, "bad"));
-      connection.on("close", () => setStatus("musicianStatus", "Se cerró la conexión de sala.", "bad"));
-    });
+    receiverPeer.on("open", openRoomConnection);
     receiverPeer.on("error", error => {
       setStatus("musicianStatus", "Error de conexión: " + (error.type || error.message), "bad");
-      $("connectMusician").disabled = false;
+      if (!roomConnection) scheduleRoomReconnect();
     });
-    receiverPeer.on("disconnected", () => setStatus("musicianStatus", "Se perdió la señalización. Comprueba Internet.", "bad"));
+    receiverPeer.on("disconnected", () => {
+      setStatus("musicianStatus", "Se perdió la señalización; intentando restablecerla…", "bad");
+      if (typeof receiverPeer.reconnect === "function") {
+        try {
+          receiverPeer.reconnect();
+        } catch (error) {
+          setStatus("musicianStatus", "No se pudo restablecer la señalización: " + error.message, "bad");
+        }
+      }
+      scheduleRoomReconnect();
+    });
     $("disconnectMusician").disabled = false;
     setStatus("musicianStatus", "Conectando a la sala…");
+    setStatus("musicianConnectionHealth", "Conexión: conectando…", "");
   }
 
   function stopClick() {
     if (clickTimer !== null) window.clearInterval(clickTimer);
     clickTimer = null;
+    if (countInTimer !== null) window.clearTimeout(countInTimer);
+    countInTimer = null;
     nextBeat = 0;
     beatCount = 0;
     $("clickToggle").setAttribute("aria-pressed", "false");
@@ -677,12 +1140,23 @@
 
   async function startClick() {
     await resumeActiveAudio();
+    const bpm = Math.min(240, Math.max(40, Number($("bpm").value) || 90));
+    const countInBars = Number($("countInBars").value) || 0;
     nextBeat = getActiveAudioContext().currentTime;
     beatCount = 0;
     scheduleClick();
     clickTimer = window.setInterval(scheduleClick, 25);
     $("clickToggle").setAttribute("aria-pressed", "true");
     $("clickToggle").textContent = "Detener click";
+    if (countInBars > 0) {
+      setStatus("guideStatus", "Cuenta de entrada: " + countInBars + (countInBars === 1 ? " compás" : " compases") + " a " + bpm + " BPM.", "ok");
+      countInTimer = window.setTimeout(() => {
+        countInTimer = null;
+        if (clickTimer !== null) setStatus("guideStatus", "Click activo · " + bpm + " BPM.", "ok");
+      }, countInBars * 4 * 60 / bpm * 1000);
+    } else {
+      setStatus("guideStatus", "Click activo · " + bpm + " BPM.", "ok");
+    }
   }
 
   function testOutput() {
@@ -764,6 +1238,7 @@
       master: $("master").value,
       limit: $("limit").value,
       bpm: $("bpm").value,
+      countInBars: $("countInBars").value,
       clickVolume: $("clickVolume").value,
       channels: {}
     };
@@ -782,7 +1257,7 @@
       moreMe = scene.moreMe;
       $("moreMe").setAttribute("aria-pressed", String(moreMe));
     }
-    ["master", "limit", "bpm", "clickVolume"].forEach(id => {
+    ["master", "limit", "bpm", "countInBars", "clickVolume"].forEach(id => {
       if (scene[id] !== undefined) $(id).value = scene[id];
     });
     if (channelSpecs.some(channel => channel.id === scene.myInstrument)) {
@@ -814,6 +1289,7 @@
       button.addEventListener("click", () => {
         try {
           applyScene(scenes[name]);
+          activeSceneName = name;
           setStatus("sceneStatus", "Mezcla cargada: " + name + ".", "ok");
         } catch (error) {
           setStatus("sceneStatus", "No se pudo cargar: " + error.message, "bad");
@@ -823,14 +1299,165 @@
     });
   }
 
-  function saveScenes() {
+  function saveScenes(successMessage) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(scenes));
-      setStatus("sceneStatus", "Escena guardada en este dispositivo.", "ok");
+      localStorage.setItem(sceneStorageKey(activeProfileId), JSON.stringify(scenes));
+      setStatus("sceneStatus", successMessage || "Escena guardada en este dispositivo.", "ok");
       renderScenes();
     } catch (error) {
       setStatus("sceneStatus", "No se pudo guardar: " + error.message, "bad");
     }
+  }
+
+  function renderProfiles() {
+    const select = $("profileSelect");
+    select.replaceChildren();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Selecciona un perfil";
+    select.appendChild(placeholder);
+    profiles.forEach(profile => {
+      const option = document.createElement("option");
+      option.value = profile.id;
+      option.textContent = profile.name;
+      select.appendChild(option);
+    });
+    select.value = profiles.some(profile => profile.id === activeProfileId) ? activeProfileId : "";
+  }
+
+  function loadProfile(id) {
+    const profile = profiles.find(item => item.id === id);
+    if (!profile) return;
+    activeProfileId = profile.id;
+    profileSaved = true;
+    activeSceneName = "";
+    $("profileName").value = profile.name;
+    $("profileGroup").value = profile.group;
+    scenes = loadScenes(activeProfileId);
+    renderScenes();
+    if (profile.mix) applyScene(profile.mix);
+    $("saveScene").disabled = false;
+    renderProfiles();
+    sendMusicianProfile();
+  }
+
+  function startNewProfile() {
+    activeProfileId = makeProfileId();
+    profileSaved = false;
+    activeSceneName = "";
+    scenes = Object.create(null);
+    $("profileSelect").value = "";
+    $("profileName").value = "";
+    $("profileGroup").value = "other";
+    $("myInstrument").value = channelSpecs[0].id;
+    moreMe = false;
+    $("moreMe").setAttribute("aria-pressed", "false");
+    applyMix();
+    renderScenes();
+    $("saveScene").disabled = true;
+    setStatus("profileStatus", "Perfil nuevo: elige nombre, grupo e instrumento y guárdalo.", "");
+  }
+
+  function saveProfile() {
+    const name = $("profileName").value.trim().slice(0, 40);
+    const group = $("profileGroup").value;
+    if (!name) throw new Error("Escribe el nombre del músico.");
+    if (!Object.prototype.hasOwnProperty.call(musicianGroups, group)) throw new Error("Selecciona un grupo válido.");
+    const existing = profiles.find(profile => profile.id === activeProfileId);
+    if (!existing && profiles.length >= 20) throw new Error("Ya hay 20 perfiles guardados en este dispositivo.");
+    const profile = {
+      id: existing ? existing.id : activeProfileId,
+      name: name,
+      group: group,
+      mix: readScene()
+    };
+    const nextProfiles = existing
+      ? profiles.map(item => item.id === existing.id ? profile : item)
+      : profiles.concat(profile);
+    localStorage.setItem(profileStorageKey, JSON.stringify(nextProfiles));
+    profiles = nextProfiles;
+    activeProfileId = profile.id;
+    profileSaved = true;
+    $("saveScene").disabled = false;
+    $("profileName").value = name;
+    renderProfiles();
+    setStatus("profileStatus", "Perfil y mezcla personal guardados en este dispositivo.", "ok");
+    sendMusicianProfile();
+  }
+
+  function makeProfileId() {
+    return "profile-" + (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  }
+
+  function exportScenes() {
+    const payload = JSON.stringify({ format: "livevoz-scenes", version: 1, scenes: scenes }, null, 2);
+    const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
+    const link = document.createElement("a");
+    const name = $("profileName").value.trim().replace(/[^a-z0-9_-]+/gi, "-").slice(0, 30) || "musico";
+    link.href = url;
+    link.download = "livevoz-escenas-" + name + ".json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatus("sceneStatus", "Escenas exportadas a un archivo JSON.", "ok");
+  }
+
+  function normalizeImportedScenes(payload) {
+    const source = payload && payload.scenes && typeof payload.scenes === "object" ? payload.scenes : payload;
+    if (!source || typeof source !== "object" || Array.isArray(source)) {
+      throw new Error("El archivo no contiene una colección de escenas válida.");
+    }
+    const entries = Object.entries(source);
+    if (!entries.length || entries.length > 100) throw new Error("El archivo debe contener entre 1 y 100 escenas.");
+    const normalized = Object.create(null);
+    const normalizeNumber = (value, min, max) => {
+      const number = Number(value);
+      if (!Number.isInteger(number) || number < min || number > max) throw new Error("Una escena contiene un valor fuera de rango.");
+      return String(number);
+    };
+    entries.forEach(([name, scene]) => {
+      const safeName = name.trim().slice(0, 40);
+      if (!safeName || !scene || typeof scene !== "object" || Array.isArray(scene)) {
+        throw new Error("El archivo contiene un nombre o una escena no válida.");
+      }
+      const safeScene = {};
+      if (typeof scene.moreMe === "boolean") safeScene.moreMe = scene.moreMe;
+      if (typeof scene.myInstrument === "string" && isValidChannelId(scene.myInstrument)) safeScene.myInstrument = scene.myInstrument;
+      [["master", 0, 100], ["limit", 10, 80], ["bpm", 40, 240], ["clickVolume", 0, 100]]
+        .forEach(([key, min, max]) => {
+          if (scene[key] !== undefined) safeScene[key] = normalizeNumber(scene[key], min, max);
+        });
+      if (scene.countInBars !== undefined) {
+        const bars = Number(scene.countInBars);
+        if (![0, 1, 2, 4].includes(bars)) throw new Error("Una escena contiene una cuenta de entrada no válida.");
+        safeScene.countInBars = String(bars);
+      }
+      if (scene.channels && typeof scene.channels === "object" && !Array.isArray(scene.channels)) {
+        safeScene.channels = {};
+        Object.entries(scene.channels).forEach(([id, values]) => {
+          if (!isValidChannelId(id) || !values || typeof values !== "object") return;
+          safeScene.channels[id] = {
+            volume: normalizeNumber(values.volume, 0, 100),
+            pan: normalizeNumber(values.pan, -100, 100)
+          };
+        });
+      }
+      if (!Object.keys(safeScene).length) throw new Error("Una escena no tiene ajustes compatibles.");
+      normalized[safeName] = safeScene;
+    });
+    return normalized;
+  }
+
+  async function importScenes(file) {
+    if (!file) return;
+    if (file.size > 1024 * 1024) throw new Error("El archivo supera el límite de 1 MB.");
+    const imported = normalizeImportedScenes(JSON.parse(await file.text()));
+    const merged = Object.assign(Object.create(null), scenes);
+    Object.keys(imported).forEach(name => { merged[name] = imported[name]; });
+    if (Object.keys(merged).length > 100) throw new Error("La importación superaría el límite de 100 escenas.");
+    scenes = merged;
+    saveScenes(Object.keys(imported).length + " escena(s) importada(s).");
   }
 
   function speakGuide(text) {
@@ -857,8 +1484,18 @@
     enumerateOutputs().catch(error => setStatus("outputStatus", "No se pudieron buscar salidas: " + error.message, "bad"));
   }
 
+  function restoreHostChannelLayout() {
+    const saved = loadChannelLayout();
+    configureChannelCount(saved.length, saved.map(channel => channel.name), saved.map(channel => channel.id), true);
+    channelSpecs.forEach((channel, index) => { channel.inputIndex = saved[index].inputIndex; });
+    $("channelCount").value = channelSpecs.length;
+    setStatus("channelCountStatus", channelSpecs.length + " canal(es) listos. La interfaz debe exponer al menos esa cantidad.", "");
+    renderHostChannelNames();
+  }
+
   function showHostMode() {
     activeRole = "host";
+    restoreHostChannelLayout();
     $("rolePanel").classList.add("hidden");
     $("hostPanel").classList.remove("hidden");
     $("monitorPanel").classList.remove("hidden");
@@ -879,7 +1516,10 @@
     activeRole = null;
   }
 
+  $("channelCount").value = channelSpecs.length;
   buildChannelControls();
+  renderProfiles();
+  loadProfile(activeProfileId);
   renderScenes();
   $("chooseHost").addEventListener("click", showHostMode);
   $("chooseMusician").addEventListener("click", showMusicianMode);
@@ -925,13 +1565,45 @@
       setStatus("outputStatus", "No se pudo cambiar la salida: " + error.message, "bad");
     });
   });
-  $("talkbackToggle").addEventListener("click", () => {
-    if (talkbackStream) {
-      stopTalkback();
-      setStatus("hostStatus", "Talkback detenido.");
-      return;
+  const talkbackButton = $("talkbackPtt");
+  function pressTalkback(event) {
+    if (talkbackPressed) return;
+    talkbackPressed = true;
+    talkbackButton.setAttribute("aria-pressed", "true");
+    talkbackButton.textContent = "Preparando talkback…";
+    if (event.type === "pointerdown" && talkbackButton.setPointerCapture) {
+      talkbackButton.setPointerCapture(event.pointerId);
     }
-    startTalkback().catch(error => setStatus("hostStatus", "No se pudo iniciar talkback: " + error.message, "bad"));
+    startTalkback().catch(error => {
+      stopTalkback();
+      setStatus("hostStatus", "No se pudo iniciar talkback: " + error.message, "bad");
+    });
+  }
+  function releaseTalkback() {
+    if (!talkbackPressed && !talkbackStream) return;
+    const wasLive = Boolean(talkbackStream);
+    stopTalkback();
+    if (wasLive) setStatus("hostStatus", "Talkback detenido.");
+  }
+  talkbackButton.addEventListener("pointerdown", pressTalkback);
+  ["pointerup", "pointercancel", "lostpointercapture"].forEach(type => talkbackButton.addEventListener(type, releaseTalkback));
+  window.addEventListener("pointerup", releaseTalkback);
+  window.addEventListener("pointercancel", releaseTalkback);
+  talkbackButton.addEventListener("keydown", event => {
+    if ((event.key === " " || event.key === "Enter") && !event.repeat) {
+      event.preventDefault();
+      pressTalkback(event);
+    }
+  });
+  talkbackButton.addEventListener("keyup", event => {
+    if (event.key === " " || event.key === "Enter") {
+      event.preventDefault();
+      releaseTalkback();
+    }
+  });
+  window.addEventListener("blur", releaseTalkback);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseTalkback();
   });
   $("connectMusician").addEventListener("click", () => {
     connectMusician().catch(error => {
@@ -945,7 +1617,23 @@
     event.currentTarget.setAttribute("aria-pressed", String(moreMe));
     applyMix();
   });
-  $("myInstrument").addEventListener("change", applyMix);
+  $("myInstrument").addEventListener("change", () => {
+    applyMix();
+    sendMusicianProfile();
+  });
+  $("profileSelect").addEventListener("change", event => {
+    if (event.currentTarget.value) loadProfile(event.currentTarget.value);
+  });
+  $("profileName").addEventListener("change", sendMusicianProfile);
+  $("profileGroup").addEventListener("change", sendMusicianProfile);
+  $("newProfile").addEventListener("click", startNewProfile);
+  $("saveProfile").addEventListener("click", () => {
+    try {
+      saveProfile();
+    } catch (error) {
+      setStatus("profileStatus", "No se pudo guardar el perfil: " + error.message, "bad");
+    }
+  });
   ["master", "limit", "clickVolume"].forEach(id => $(id).addEventListener("input", applyMix));
   $("muteOutput").addEventListener("click", event => {
     outputMuted = !outputMuted;
@@ -965,6 +1653,10 @@
   });
   document.querySelectorAll("[data-guide]").forEach(button => button.addEventListener("click", () => speakGuide(button.dataset.guide)));
   $("saveScene").addEventListener("click", () => {
+    if (!profileSaved) {
+      setStatus("sceneStatus", "Guarda primero el perfil nuevo para asociar escenas.", "bad");
+      return;
+    }
     const name = $("sceneName").value.trim();
     if (!name) {
       setStatus("sceneStatus", "Escribe el nombre de la canción.", "bad");
@@ -972,8 +1664,26 @@
       return;
     }
     scenes[name] = readScene();
+    activeSceneName = name;
     saveScenes();
     $("sceneName").value = "";
+  });
+  $("exportScenes").addEventListener("click", () => {
+    try {
+      exportScenes();
+    } catch (error) {
+      setStatus("sceneStatus", "No se pudieron exportar las escenas: " + error.message, "bad");
+    }
+  });
+  $("importScenes").addEventListener("click", () => $("importScenesFile").click());
+  $("importScenesFile").addEventListener("change", event => {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    importScenes(file).catch(error => setStatus("sceneStatus", "No se pudieron importar las escenas: " + error.message, "bad"))
+      .finally(() => { input.value = ""; });
+  });
+  window.addEventListener("online", () => {
+    if (receiverPeer && !manualDisconnect && (!roomConnection || !roomConnection.open)) scheduleRoomReconnect();
   });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(error => {

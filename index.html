@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#071219">
-  <meta name="description" content="Mezclador personal de 1 a 20 canales para músicos, con audio en vivo, escenas y talkback.">
+  <meta name="description" content="Mezclador personal de 1 a 20 canales para músicos, con perfiles, escenas, talkback por grupos y control de conexión.">
   <title>LiveVoz Monitor Pro</title>
   <link rel="manifest" href="./manifest.json">
   <style>
@@ -44,6 +44,14 @@
     .scene-list button{white-space:nowrap}
     .stereo-route{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}
     .stereo-route h3{margin:0 0 6px;font-size:.95rem}
+    .channel-name-list{display:grid;gap:8px;margin-top:8px}
+    .channel-name-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+    .channel-order{display:flex;gap:5px}
+    .channel-order button{padding:8px 10px}
+    .profile-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .profile-actions>*{flex:1}
+    .roster{padding-left:20px;margin:6px 0 0;color:var(--muted);font-size:.84rem}
+    #talkbackPtt{touch-action:none;user-select:none;min-height:48px}
     .notice{font-size:.78rem;line-height:1.5;margin:10px 2px}
     .room-code{font-size:1.5rem;font-weight:900;letter-spacing:.2em;color:var(--accent)}
     .device-name{overflow-wrap:anywhere}
@@ -84,13 +92,29 @@
         <input id="channelCount" type="number" min="1" max="20" value="4" inputmode="numeric">
       </label>
       <p id="channelCountStatus" class="status" aria-live="polite">4 canales seleccionados. La interfaz debe exponer al menos esa cantidad.</p>
+      <details class="stereo-route">
+        <summary>Nombres y orden de entradas</summary>
+        <p class="muted notice">Cada nombre corresponde a una entrada física de la interfaz. Usa las flechas para cambiar el orden de mezcla.</p>
+        <div id="channelNameFields" class="channel-name-list"></div>
+      </details>
       <button id="refreshDevices" style="margin-top:10px">Buscar dispositivos de audio</button>
       <p id="hostStatus" class="status" aria-live="polite">Da permiso de micrófono y elige una interfaz multicanal compatible.</p>
+      <p id="hostConnectionHealth" class="status" aria-live="polite">Conexión: esperando músicos.</p>
       <div id="roomInfo" class="hidden">
         <p>Código para los músicos</p>
         <div class="actions"><strong id="roomCode" class="room-code"></strong><button id="copyCode">Copiar código</button></div>
         <p id="listenerStatus" class="status" aria-live="polite"></p>
-        <button id="talkbackToggle" class="warn" aria-pressed="false" disabled>Iniciar talkback</button>
+        <ul id="musicianRoster" class="roster"></ul>
+        <label class="field" for="talkbackTarget">Destino del talkback
+          <select id="talkbackTarget">
+            <option value="all">Todos los músicos</option>
+            <option value="voices">Voces</option>
+            <option value="rhythm">Ritmo</option>
+            <option value="strings">Cuerdas</option>
+            <option value="other">Otros</option>
+          </select>
+        </label>
+        <button id="talkbackPtt" class="warn" aria-pressed="false" disabled>Presiona y mantén para hablar</button>
       </div>
     </section>
 
@@ -101,6 +125,29 @@
       </label>
       <button id="connectMusician" class="primary" style="margin-top:10px">Conectar y escuchar</button>
       <p id="musicianStatus" class="status" aria-live="polite">Usa audífonos conectados al dispositivo. El audio en vivo requiere una conexión estable.</p>
+      <p id="musicianConnectionHealth" class="status" aria-live="polite">Conexión: sin medir.</p>
+      <div class="channel" style="margin-top:10px">
+        <h3>Perfil del músico</h3>
+        <label class="field" for="profileSelect">Cargar perfil guardado
+          <select id="profileSelect"></select>
+        </label>
+        <label class="field" for="profileName">Nombre visible para el director
+          <input id="profileName" maxlength="40" autocomplete="nickname" placeholder="Ej. Josué">
+        </label>
+        <label class="field" for="profileGroup">Grupo
+          <select id="profileGroup">
+            <option value="voices">Voces</option>
+            <option value="rhythm">Ritmo</option>
+            <option value="strings">Cuerdas</option>
+            <option value="other">Otros</option>
+          </select>
+        </label>
+        <div class="profile-actions">
+          <button id="newProfile">Nuevo perfil</button>
+          <button id="saveProfile" class="primary">Guardar perfil</button>
+        </div>
+        <p id="profileStatus" class="status" aria-live="polite"></p>
+      </div>
     </section>
 
     <section id="monitorPanel" class="panel hidden">
@@ -149,6 +196,14 @@
         <button id="clickToggle" aria-pressed="false">Iniciar click</button>
         <label for="bpm">BPM <input id="bpm" type="number" min="40" max="240" value="90" style="width:82px"></label>
       </div>
+      <label class="field" for="countInBars">Cuenta de entrada
+        <select id="countInBars">
+          <option value="0">Sin cuenta</option>
+          <option value="1" selected>1 compás</option>
+          <option value="2">2 compases</option>
+          <option value="4">4 compases</option>
+        </select>
+      </label>
       <label class="field" for="clickVolume">Volumen del click <span id="clickVolumeValue" class="range-value">35%</span>
         <input id="clickVolume" type="range" min="0" max="100" value="35">
       </label>
@@ -164,13 +219,18 @@
         <input id="sceneName" aria-label="Nombre de la canción" placeholder="Nombre de la canción" maxlength="40">
         <button id="saveScene" class="primary">Guardar mezcla</button>
       </div>
+      <div class="actions" style="margin-top:8px">
+        <button id="exportScenes">Exportar escenas</button>
+        <button id="importScenes">Importar escenas</button>
+        <input id="importScenesFile" class="hidden" type="file" accept="application/json,.json" aria-label="Archivo de escenas">
+      </div>
       <p id="sceneStatus" class="status" aria-live="polite"></p>
       <div id="sceneList" class="scene-list"></div>
     </section>
 
-    <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga al navegador la cantidad de canales seleccionada (1–20). El soporte real depende del controlador, el navegador y la red; 20 canales necesitan una interfaz y una conexión capaces de transportarlos. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. El talkback solo se envía a los dispositivos conectados a esta app; no conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
+    <p class="muted notice">Requiere HTTPS, permiso de micrófono y una interfaz que exponga al navegador la cantidad de canales seleccionada (1–20). El soporte real depende del controlador, el navegador y la red; 20 canales necesitan una interfaz y una conexión capaces de transportarlos. Los grupos de talkback son una comodidad, no un control de acceso: cada músico elige su grupo. Usa audífonos con cable y empieza con volumen bajo. El limitador digital no garantiza protección auditiva. No conectes el retorno de los móviles a PA/FOH sin aislamiento.</p>
   </main>
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-  <script src="./app.js?v=pro-5"></script>
+  <script src="./app.js?v=pro-6"></script>
 </body>
 </html>
