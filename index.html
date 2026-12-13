@@ -1,0 +1,58 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mi Monitor</title>
+<meta name="claude:search" content="Prototipo de mezcla personal de monitoreo para músicos. Se ajustan volumen y paneo, se usa metrónomo, guías, escenas por canción y limitador. Parece una pequeña consola.">
+<style>
+:root{--bg:#e8edf0;--card:#fff;--ink:#142a33;--acc:#0b7285;--mas:#ffc53d;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10222b;--card:#1a323d;--ink:#eaf4f6;--acc:#4cc9dc;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10222b;--card:#1a323d;--ink:#eaf4f6;--acc:#4cc9dc;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:16px}h1{margin:0 0 12px}h2{font-size:1.1rem}
+section{background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px}
+button,select,input[type=text],input[type=number]{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--acc);background:var(--card);color:var(--ink)}
+button[aria-pressed=true]{background:var(--acc);color:var(--card)}
+#mas{width:100%;font-size:1.3rem;font-weight:700;background:var(--mas);color:#142a33;border:0;margin-top:8px}
+#mas[aria-pressed=true]{outline:4px solid var(--acc)}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+.fila{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+</style></head><body><main>
+<h1>Mi Monitor</h1>
+<section class="fila"><button id="play" aria-pressed="false">Activar audio</button>
+<label>Yo soy <select id="yo"></select></label><button id="mas" aria-pressed="false">Más yo</button></section>
+<div id="canales"></div>
+<section><h2>Protección: límite de salida</h2>
+<label>Volumen general <input id="master" type="range" min="0" max="100" value="50"></label>
+<label>Límite máximo <input id="limite" type="range" min="10" max="80" value="50"></label></section>
+<section><h2>Metrónomo y guías</h2><div class="fila">
+<button id="click" aria-pressed="false">Click</button><label>BPM <input id="bpm" type="number" min="40" max="240" value="90" style="width:90px"></label>
+<button data-guia="Intro">Intro</button><button data-guia="Verso">Verso</button><button data-guia="Coro">Coro</button><button data-guia="Puente">Puente</button></div>
+<label>Volumen del click <input id="vclick" type="range" min="0" max="100" value="50"></label></section>
+<section><h2>Escenas por canción</h2><div class="fila">
+<input id="nombre" type="text" placeholder="Nombre de la canción"><button id="guardar">Guardar</button></div>
+<div class="fila" id="escenas" style="margin-top:8px"></div></section>
+</main><script>
+const N=['Voz','Guitarra','Bajo','Batería'],HZ=[440,330,110,180],$=s=>document.querySelector(s);
+const mix=N.map(()=>({v:50,p:0}));let ctx,ch,master,lim,clip,boost=false,clickOn=false,next=0,escenas={};
+try{escenas=JSON.parse(localStorage.getItem('escenas'))||{}}catch(e){}
+N.forEach((n,i)=>{$('#yo').add(new Option(n,i));
+$('#canales').insertAdjacentHTML('beforeend',`<section><h2>${n}</h2><label>Volumen<input type="range" id="v${i}" min="0" max="100"></label><label>Paneo (izquierda a derecha)<input type="range" id="p${i}" min="-100" max="100"></label></section>`);
+$('#v'+i).oninput=e=>{mix[i].v=+e.target.value;aplicar()};$('#p'+i).oninput=e=>{mix[i].p=+e.target.value;aplicar()}});
+function pintar(){mix.forEach((m,i)=>{$('#v'+i).value=m.v;$('#p'+i).value=m.p})}
+function aplicar(){if(!ctx)return;ch.forEach((c,i)=>{c.g.gain.value=mix[i].v/100*.25*(boost&&$('#yo').value==i?2:1);c.p.pan.value=mix[i].p/100});
+master.gain.value=$('#master').value/100;const t=$('#limite').value/100;
+clip.curve=Float32Array.from({length:1025},(_,i)=>Math.max(-t,Math.min(t,i/512-1)))}
+function iniciar(){ctx=new AudioContext();master=ctx.createGain();lim=ctx.createDynamicsCompressor();lim.threshold.value=-12;lim.ratio.value=20;lim.attack.value=.002;clip=ctx.createWaveShaper();
+master.connect(lim).connect(clip).connect(ctx.destination);
+ch=HZ.map(f=>{const o=ctx.createOscillator(),g=ctx.createGain(),p=ctx.createStereoPanner();o.frequency.value=f;o.connect(g).connect(p).connect(master);o.start();return{g,p}});aplicar();
+setInterval(()=>{if(!clickOn||ctx.state!='running'){next=0;return}next=Math.max(next,ctx.currentTime);
+while(next<ctx.currentTime+.1){const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=1200;g.gain.setValueAtTime($('#vclick').value/200,next);g.gain.exponentialRampToValueAtTime(.001,next+.05);o.connect(g).connect(master);o.start(next);o.stop(next+.06);next+=60/Math.min(240,Math.max(40,+$('#bpm').value||90))}},25)}
+$('#play').onclick=async e=>{const b=e.target;if(!ctx){iniciar();await ctx.resume()}else await(ctx.state=='running'?ctx.suspend():ctx.resume());const on=ctx.state=='running';b.setAttribute('aria-pressed',on);b.textContent=on?'Pausar audio':'Activar audio'};
+$('#mas').onclick=e=>{boost=!boost;e.target.setAttribute('aria-pressed',boost);aplicar()};
+$('#click').onclick=e=>{clickOn=!clickOn;e.target.setAttribute('aria-pressed',clickOn)};
+['#yo','#master','#limite'].forEach(s=>$(s).oninput=aplicar);
+document.querySelectorAll('[data-guia]').forEach(b=>b.onclick=()=>{if(window.speechSynthesis){const u=new SpeechSynthesisUtterance(b.dataset.guia);u.lang='es';speechSynthesis.speak(u)}});
+function lista(){$('#escenas').replaceChildren(...Object.keys(escenas).map(n=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>{escenas[n].forEach((m,i)=>Object.assign(mix[i],m));pintar();aplicar()};return b}))}
+$('#guardar').onclick=()=>{const n=$('#nombre').value.trim();if(!n)return $('#nombre').focus();escenas[n]=mix.map(m=>({...m}));try{localStorage.setItem('escenas',JSON.stringify(escenas))}catch(e){}lista()};
+pintar();lista();
+</script></body></html>
